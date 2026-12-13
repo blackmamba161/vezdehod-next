@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Vezdehod Next
+Name[ru]=Вездеход Next
+Comment=Xray VPN and local SOCKS5 proxy
+Comment[ru]=Системный VPN и локальный прокси через Xray
+Icon=vezdehod-next
+Exec=/usr/bin/vezdehod-next
+Terminal=false
+Categories=Network;GTK;
+StartupNotify=true
+DBusActivatable=true

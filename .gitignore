@@ -1,0 +1,23 @@
+# Local handoff notes, artwork drafts and build products
+/HANDOFF.md
+/design/
+*.deb
+*.deb.sha256
+/vezdehod-linux/core/xray-next
+
+# Temporary Xray work trees and local measurements
+/vezdehod-linux/.traffic/
+/vezdehod-linux/.speed/
+__pycache__/
+*.py[cod]
+.venv/
+.vscode/
+
+# Local client state must never be published
+profiles.json
+preferences.json
+.env
+.env.*
+*.log
+*.key
+*.pem

@@ -1,0 +1,81 @@
+name: Linux CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-package:
+    name: Test GTK client and build amd64 DEB
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 15
+    steps:
+      - name: Install build and test dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl dbus-daemon xvfb xauth fonts-dejavu-core \
+            python3 python3-gi python3-cairo python3-requests gir1.2-gtk-4.0 \
+            dpkg xz-utils zstd
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the bundled core and data before running tests
+        working-directory: vezdehod-linux
+        run: |
+          sh build.sh
+          cd core
+          echo 'd5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d  Xray-core-26.11.9.tar.gz' | sha256sum -c -
+
+      - name: Run unit tests and loopback integration tests
+        working-directory: vezdehod-linux
+        env:
+          GTK_A11Y: none
+          GSK_RENDERER: cairo
+          GDK_BACKEND: x11
+        run: |
+          export XDG_CONFIG_HOME=$(mktemp -d)
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 -B -m unittest -v
+
+      - name: Check package contents and write SHA-256
+        run: |
+          set -- vezdehod-next_*_amd64.deb
+          test "$#" -eq 1
+          deb=$1
+          test "$(dpkg-deb -f "$deb" Package)" = vezdehod-next
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          test "$deb" = "vezdehod-next_$(dpkg-deb -f "$deb" Version)_amd64.deb"
+          dest=$(mktemp -d)
+          dpkg-deb -x "$deb" "$dest"
+          lib="$dest/usr/lib/vezdehod-next"
+          test -x "$lib/app.py"
+          test -x "$lib/bin/xray"
+          test -x "$lib/tun-helper"
+          for file in app.py profiles.py routes.py engine.py tray.py views.py chart.py i18n.py style.css; do
+            cmp "vezdehod-linux/$file" "$lib/$file"
+          done
+          diff -qr vezdehod-linux/assets "$lib/assets"
+          sha256sum "$deb" > "$deb.sha256"
+
+      - name: Upload installable package and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vezdehod-next-linux-amd64
+          path: |
+            vezdehod-next_*_amd64.deb
+            vezdehod-next_*_amd64.deb.sha256
+          if-no-files-found: error
+          retention-days: 14

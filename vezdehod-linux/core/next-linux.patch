@@ -1,0 +1,198 @@
+--- a/common/net/find_process_linux.go
++++ b/common/net/find_process_linux.go
+@@ -8,13 +8,23 @@
+ 	"fmt"
+ 	"net"
+ 	"os"
++	"path/filepath"
++	"slices"
+ 	"strconv"
+ 	"strings"
++	"sync"
++
++	"golang.org/x/sys/unix"
+ 
+ 	"github.com/xtls/xray-core/common/errors"
+ )
+ 
+ func FindProcess(network, srcIP string, srcPort uint16, destIP string, destPort uint16) (PID int, Name string, AbsolutePath string, err error) {
++	return FindMatchingProcess(network, srcIP, srcPort, destIP, destPort, nil)
++}
++
++// The matcher filters unrelated executables before their descriptors are examined.
++func FindMatchingProcess(network, srcIP string, srcPort uint16, destIP string, destPort uint16, match func(int, string, string) bool) (int, string, string, error) {
+ 	isLocal, err := IsLocal(net.ParseIP(srcIP))
+ 	if err != nil {
+ 		return 0, "", "", errors.New("failed to determine if address is local: ", err)
+@@ -31,7 +41,7 @@
+ 	switch network {
+ 	case "tcp":
+ 		if net.ParseIP(srcIP).To4() != nil {
+-			procFiles = []string{"/proc/net/tcp"}
++			procFiles = []string{"/proc/net/tcp", "/proc/net/tcp6"}
+ 		} else {
+ 			procFiles = []string{"/proc/net/tcp6"}
+ 		}
+@@ -60,11 +70,14 @@
+ 		return 0, "", "", errors.New("connection for ", srcIP, ":", srcPort, " not found in ", strings.Join(procFiles, " or "))
+ 	}
+ 
+-	pidStr, err := findPidByInode(inode)
++	pidStr, err := findPidByInode(inode, match)
+ 	if err != nil {
+ 		return 0, "", "", errors.New("could not find PID for inode ", inode, ": ", err)
+ 	}
+ 	if pidStr == "" {
++		if match != nil {
++			return 0, "", "", nil
++		}
+ 		return 0, "", "", errors.New("no process found for inode ", inode)
+ 	}
+ 
+@@ -117,12 +130,13 @@
+ 		scanner := bufio.NewScanner(file)
+ 		for scanner.Scan() {
+ 			fields := strings.Fields(scanner.Text())
+-			if len(fields) < 10 {
++			if len(fields) < 10 || fields[9] == "0" {
+ 				continue
+ 			}
+ 
+ 			localAddress := fields[1]
+-			if localAddress == targetHexAddr {
++			// IPv4-mapped sockets use the IPv6 table on Linux amd64.
++			if localAddress == targetHexAddr || (len(targetHexAddr) == 13 && localAddress == "0000000000000000FFFF0000"+targetHexAddr) {
+ 				return fields[9], nil
+ 			}
+ 			if portFallback != "" && strings.HasSuffix(localAddress, portFallback) {
+@@ -140,44 +154,83 @@
+ 	return onlyMatchedPort, nil
+ }
+ 
+-func findPidByInode(inode string) (string, error) {
+-	procDir, err := os.ReadDir("/proc")
+-	if err != nil {
+-		return "", err
+-	}
+-
+-	targetLink := "socket:[" + inode + "]"
++// A small list of hints for long-lived browsers and editors. Revalidate the
++// executable and the socket on every lookup, including after PID/port reuse.
++var hotProcesses struct {
++	sync.Mutex
++	ids []string
++}
+ 
+-	for _, entry := range procDir {
+-		if !entry.IsDir() {
+-			continue
++func findPidByInode(inode string, match func(int, string, string) bool) (string, error) {
++	if inode == "" || inode == "0" {
++		return "", nil
++	}
++	target := "socket:[" + inode + "]"
++	owns := func(pid string) bool {
++		id, err := strconv.Atoi(pid)
++		if err != nil {
++			return false
+ 		}
+-		pid := entry.Name()
+-		if _, err := strconv.Atoi(pid); err != nil {
+-			continue
++		if match != nil {
++			exe, err := getAbsPath(pid)
++			if err != nil || !match(id, filepath.Base(exe), exe) {
++				return false
++			}
+ 		}
+-
+-		fdPath := fmt.Sprintf("/proc/%s/fd", pid)
+-		fdDir, err := os.ReadDir(fdPath)
++		dir, err := os.Open("/proc/" + pid + "/fd")
+ 		if err != nil {
+-			continue
++			return false
+ 		}
+-
+-		for _, fdEntry := range fdDir {
+-			linkPath := fmt.Sprintf("%s/%s", fdPath, fdEntry.Name())
+-			linkTarget, err := os.Readlink(linkPath)
+-			if err != nil {
+-				continue
++		defer dir.Close()
++		entries, err := dir.Readdirnames(-1)
++		if err != nil {
++			return false
++		}
++		var link [48]byte
++		for _, fd := range entries {
++			n, err := unix.Readlinkat(int(dir.Fd()), fd, link[:])
++			if err == nil && n == len(target) && string(link[:n]) == target {
++				return true
+ 			}
+-			if linkTarget == targetLink {
+-				return pid, nil
++		}
++		return false
++	}
++	hotProcesses.Lock()
++	hints := slices.Clone(hotProcesses.ids)
++	hotProcesses.Unlock()
++	for _, pid := range hints {
++		if owns(pid) {
++			return pid, nil
++		}
++	}
++	proc, err := os.Open("/proc")
++	if err != nil {
++		return "", err
++	}
++	defer proc.Close()
++	pids, err := proc.Readdirnames(-1)
++	if err != nil {
++		return "", err
++	}
++	for _, pid := range pids {
++		if slices.Contains(hints, pid) || !owns(pid) {
++			continue
++		}
++		hotProcesses.Lock()
++		if !slices.Contains(hotProcesses.ids, pid) {
++			hotProcesses.ids = append([]string{pid}, hotProcesses.ids...)
++			if len(hotProcesses.ids) > 8 {
++				hotProcesses.ids = hotProcesses.ids[:8]
+ 			}
+ 		}
++		hotProcesses.Unlock()
++		return pid, nil
+ 	}
+ 	return "", nil
+ }
+ 
+ func getAbsPath(pid string) (string, error) {
+ 	path := fmt.Sprintf("/proc/%s/exe", pid)
+-	return os.Readlink(path)
++	exe, err := os.Readlink(path)
++	return strings.TrimSuffix(exe, " (deleted)"), err
+ }
+--- a/app/router/condition.go
++++ b/app/router/condition.go
+@@ -369,13 +369,11 @@
+ 		dstPort = uint16(ctx.GetTargetPort())
+ 	}
+ 
+-	pid, name, absPath, err := net.FindProcess(network, srcIP, uint16(srcPort), dstIP, uint16(dstPort))
+-	if err != nil {
+-		if err != net.ErrNotLocal {
+-			errors.LogError(context.Background(), "Unables to find local process name: ", err)
+-		}
+-		return false
+-	}
++	pid, name, absPath, err := net.FindMatchingProcess(network, srcIP, srcPort, dstIP, dstPort, m.matches)
++	return err == nil && pid != 0 && m.matches(pid, name, absPath)
++}
++
++func (m *ProcessNameMatcher) matches(pid int, name, absPath string) bool {
+ 	if m.MatchXraySelf {
+ 		if pid == os.Getpid() {
+ 			return true

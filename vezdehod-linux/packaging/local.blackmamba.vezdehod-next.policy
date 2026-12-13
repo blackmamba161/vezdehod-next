@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policyconfig>
+  <vendor>Vezdehod Next</vendor>
+  <action id="local.blackmamba.vezdehod-next.tun">
+    <description>Configure the Vezdehod Next tunnel</description>
+    <description xml:lang="ru">Настроить туннель Вездеход Next</description>
+    <message>Access to the Vezdehod Next tunnel is restricted</message>
+    <message xml:lang="ru">Нет доступа к туннелю Вездеход Next</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/vezdehod-next/tun-helper</annotate>
+  </action>
+</policyconfig>

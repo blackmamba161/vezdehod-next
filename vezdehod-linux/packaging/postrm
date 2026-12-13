@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    remove|purge|disappear) rm -f /etc/polkit-1/rules.d/48-vezdehod-next-tun.rules ;;
+esac

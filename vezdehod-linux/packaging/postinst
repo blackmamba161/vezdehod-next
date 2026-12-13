@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+[ "$1" = configure ] || exit 0
+dir=/etc/polkit-1/rules.d
+rule=$dir/48-vezdehod-next-tun.rules
+user=${SUDO_USER:-}
+if [ -z "$user" ] || [ "$user" = root ]; then
+    # Keep the existing desktop owner on unattended upgrades.
+    [ ! -f "$rule" ] || exit 0
+    user=$(logname 2>/dev/null || true)
+fi
+case "$user" in
+    ''|root|-*|*[!a-zA-Z0-9._-]*) echo 'Install from your desktop account with sudo apt install.' >&2; exit 1 ;;
+esac
+[ "$(id -u "$user")" -ne 0 ]
+tmp=$(mktemp "$dir/.vezdehod-next.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+sed "s/@USER@/$user/g" /usr/lib/vezdehod-next/tun.rules.in > "$tmp"
+chmod 0644 "$tmp"
+mv -f "$tmp" "$rule"
