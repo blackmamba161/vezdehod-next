@@ -10,7 +10,7 @@
   [Install](#install) · [Routing](#routing) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
 
-![Servers in the Downhill theme, with a live download gauge, favorites and latency measurements](docs/screenshots/servers.png)
+![Servers in the dark Snowboard theme, with download speed on the board, favorites and latency measurements](docs/screenshots/servers.png)
 
 *Screenshots show the actual GTK interface with fictional profiles, simulated traffic and sample latency values. They are not benchmarks.*
 
@@ -51,7 +51,7 @@ The app starts in English unless a language has already been saved. Use the lang
 
 ## Routing
 
-![Rules in the light Downhill theme, showing application, domain and subnet conditions](docs/screenshots/rules.png)
+![Rules in the light Snowboard theme, showing application, domain and subnet conditions](docs/screenshots/rules.png)
 
 Enable **Use rules**, choose the default route, then arrange rules in priority order. **The first enabled match wins.** For example:
 
