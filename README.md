@@ -7,6 +7,8 @@
 
   **GTK 4** · **Linux amd64** · **Xray-core 26.11.9** · **GPLv3**
 
+  **[Download v0.3.8 · Linux amd64 (.deb)](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb)** · [All releases](https://github.com/blackmamba161/vezdehod-next/releases)
+
   [Install](#install) · [Routing](#routing) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
 
@@ -29,13 +31,13 @@
 
 Tested on **Ubuntu 26.04 amd64**, GNOME on Wayland. The package requires GTK 4.16 or later. For system VPN mode, use a local desktop session with NetworkManager, systemd-resolved and polkit.
 
-1. Open [Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain) and select a successful **main** run. Download **vezdehod-next-linux-amd64** from **Artifacts**. Access requires a GitHub account with read access to this repository.
-2. Extract the ZIP into an empty directory. If upgrading, choose **Quit** in the tray first. Closing the window normally just hides it.
-3. In the extracted directory, verify the package and install it from your regular desktop account:
+1. Download the [DEB package](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb) and its [SHA-256 checksum](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb.sha256) into the same directory. No GitHub account is required.
+2. If upgrading, choose **Quit** in the tray first. Closing the window normally just hides it.
+3. Open a terminal in the download directory and run these commands from your regular desktop account:
 
    ```sh
-   sha256sum -c vezdehod-next_*_amd64.deb.sha256
-   sudo apt install ./vezdehod-next_*_amd64.deb
+   sha256sum -c vezdehod-next_0.3.8_amd64.deb.sha256 && \
+     sudo apt install ./vezdehod-next_0.3.8_amd64.deb
    ```
 
 4. Launch **Vezdehod Next** from the app menu or run `vezdehod-next` **without sudo**. Click **＋**, paste your subscription URL, choose a server and press the power button.
