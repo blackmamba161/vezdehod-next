@@ -5,7 +5,7 @@
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.18~next4 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
+  **0.3.18~next5 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
@@ -53,7 +53,7 @@ The app starts in English unless a language has already been saved. Use the lang
 ## Working with servers
 
 - **Name and share subscriptions.** Next reads the provider's `Profile-Title` when available. The pencil changes the local name without changing the URL. The copy button places the full subscription URL on your clipboard. Treat it as a secret.
-- **Check the exit IP.** While connected to TUN, click **Show exit IP** to query `api64.ipify.org` over the profile's authenticated local proxy. This is the IP for that request, not a guarantee about another app, a direct route or a different destination.
+- **Exit IP and country flag.** When enabled in the sidebar, Next automatically queries `ipwho.is` through the VPN profile on connect and server change, falling back to `api64.ipify.org` for IP only. The optional connection journal keeps the last 128 routing decisions in memory, separate from the shareable diagnostic report.
 
 - **Test before switching.** Click a latency cell for one server or **Test ping** for the subscription. The number is an HTTPS request time, not an ICMP round trip. Results expire after 15 minutes; hover over a dash to see the last measurement.
 - **Browse while connected.** Opening another subscription does not change the active server. You can refresh or remove an inactive subscription without disconnecting. The active subscription cannot be removed.
@@ -136,7 +136,7 @@ sh build.sh
 The build writes the package in the repository root. Quit the previous client from the tray, then install from the repository root or the extracted CI artifact directory:
 
 ```sh
-sudo apt install './vezdehod-next_0.3.18~next4_amd64.deb'
+sudo apt install './vezdehod-next_0.3.18~next5_amd64.deb'
 ```
 
 The build verifies both binaries, the sing-box source archive and routing data against pinned SHA-256 values. It does not rebuild the cores. See the [Xray build script](vezdehod-linux/core/rebuild.sh) and the [sing-box build script](vezdehod-linux/core/nextbox/build.sh). The reference toolchain is Go 1.27.5. [The opt-in network namespace test](vezdehod-linux/test_tun_namespace.py) uses a synthetic provider and does not change host routes or talk to the host DNS daemon.

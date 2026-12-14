@@ -120,25 +120,27 @@ def exit_ip(port, password):
 
 
 def exit_ip_info(port, password):
-    # Opt-in: use the address observed by the metadata service itself. On
-    # failure, ask ipify for the address only through this same private proxy.
+    # Keep IP and country from the same observation. Never guess from the server name.
     try:
         result = subprocess.run(['/usr/bin/curl', '-q', '-fsS', '--max-time', '6', '--max-filesize', '4096',
-                                 '--config', '-', 'https://ipwho.is/?fields=success,ip,country,connection'],
+                                 '--config', '-', 'https://ipwho.is/?fields=success,ip,country_code,country,connection'],
                                 input=proxy_options(port, password), capture_output=True, text=True, timeout=8,
                                 env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
         data = json.loads(result.stdout) if result.returncode == 0 else None
-        if isinstance(data, dict) and data.get('success') is True:
-            address = str(ipaddress.ip_address(data.get('ip', '')))
+        if isinstance(data, dict) and data.get('success') is True and isinstance(data.get('ip'), str):
+            address = str(ipaddress.ip_address(data['ip']))
+            code = data.get('country_code')
+            if not (isinstance(code, str) and len(code) == 2 and code.isascii() and code.isalpha()):
+                code = ''
             connection = data.get('connection')
             connection = connection if isinstance(connection, dict) else {}
             def sanitize(value):
                 return ' '.join(''.join(c for c in value if c.isprintable()).split())[:100] if isinstance(value, str) else ''
             provider = sanitize(connection.get('isp')) or sanitize(connection.get('org'))
-            return address, ' · '.join(filter(None, (sanitize(data.get('country')), provider)))
+            return address, code.lower(), ' · '.join(filter(None, (sanitize(data.get('country')), provider)))
     except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
         pass
-    return exit_ip(port, password), ''
+    return exit_ip(port, password), '', ''
 
 
 def download_speed(port, password):

@@ -156,14 +156,14 @@ class Network(unittest.TestCase):
         self.assertTrue(all('bootstrap' not in r['tag'] for r in tunnel.dns_servers(prefs, [])))
 
     def test_optional_exit_metadata_is_validated_or_falls_back_through_same_proxy(self):
-        reply = Mock(returncode=0, stdout=json.dumps({'success': True, 'ip': '2001:db8::1', 'country': 'Sample',
+        reply = Mock(returncode=0, stdout=json.dumps({'success': True, 'ip': '2001:db8::1', 'country': 'Sample', 'country_code': 'EE',
                                                       'connection': {'isp': 'ISP\u202e', 'org': 'Other'}}))
         with patch.object(engine.subprocess, 'run', return_value=reply) as command:
-            self.assertEqual(engine.exit_ip_info(20222, 'secret'), ('2001:db8::1', 'Sample · ISP'))
+            self.assertEqual(engine.exit_ip_info(20222, 'secret'), ('2001:db8::1', 'ee', 'Sample · ISP'))
             self.assertIn('socks5h://127.0.0.1:20222', command.call_args.kwargs['input'])
         with patch.object(engine.subprocess, 'run', return_value=Mock(returncode=0, stdout='{"success": false}')), \
              patch.object(engine, 'exit_ip', return_value='203.0.113.7') as fallback:
-            self.assertEqual(engine.exit_ip_info(20222, 'secret'), ('203.0.113.7', ''))
+            self.assertEqual(engine.exit_ip_info(20222, 'secret'), ('203.0.113.7', '', ''))
             fallback.assert_called_once_with(20222, 'secret')
 
     def test_rule_aliases_and_missing_specific_server(self):

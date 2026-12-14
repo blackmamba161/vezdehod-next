@@ -10,6 +10,7 @@ src="$tmp/github.com/sagernet/sing-box@v1.12.25"
 patch -s -d "$src" -p1 < linux.patch
 patch -s -d "$src" -p1 < filter-log.patch
 patch -s -d "$src" -p1 < ech.patch
+patch -s -d "$src" -p1 < journal.patch
 install -Dm644 ech/lookup.go "$src/dns/next_ech.go"
 install -Dm644 nextlog/log.go "$src/common/nextlog/log.go"
 mkdir -p "$src/cmd/nextbox"

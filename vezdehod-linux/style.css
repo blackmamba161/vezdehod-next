@@ -74,7 +74,7 @@ button.power:active {transform:scale(.94);}
 .address-bar button {min-height:20px;border:none;padding:4px;background:transparent;}
 .address-bar button:hover {background:var(--hover);color:var(--iris);}
 .ip-value {color:var(--text);font-size:13px;font-weight:600;}
-.ip-network {font-size:11px;color:var(--muted);margin:2px 9px;}
+.settings button.wifi-action {padding:3px 8px;font-size:12px;}
 .status.warning {background:var(--block-badge);color:var(--hot);}
 .graph {margin:3px 22px;}
 .rates {font-size:14px;color:var(--iris);font-weight:670;margin-top:4px;}
@@ -178,10 +178,12 @@ button.filter.chosen {color:var(--pink);background:var(--select);}
 .metric-value {color:var(--sub);font-weight:620;font-size:13px;}
 .metric-value.good {color:var(--direct-ink);}
 .metric-value.bad {color:var(--hot);}
-.metrics {padding:17px 0;}
-.metrics > box {padding:0 14px;}
-.metrics > box + box {border-left:1px solid var(--edge);}
-.metric-number {font-size:21px;font-weight:700;font-feature-settings:'tnum';}
+.journal-tools {margin:5px 0 10px;}
+.journal-list {padding:0 6px 6px;}
+.journal-row {min-height:36px;border-top:1px solid var(--line);}
+.journal-time {font-feature-settings:'tnum';font-size:12px;color:var(--muted);}
+.journal-source {min-width:110px;font-size:12px;color:var(--iris);font-weight:620;}
+.journal-row .heading {font-weight:480;font-size:13px;}
 .diagnostic-actions {border-top:1px solid var(--line);padding:10px 0;}
 .settings expander {padding:8px 0 12px;color:var(--sub);}
 .settings textview,.settings textview text {color:var(--sub);background:var(--raised);font-size:12px;}

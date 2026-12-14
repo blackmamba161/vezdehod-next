@@ -268,6 +268,17 @@ class Router:
             self.channel.sendall(b'filter-events\n')
             return json.loads(self.stream.readline(32 * 1024))
 
+    def journal(self):
+        with self.lock:
+            self.channel.sendall(b'journal\n')
+            return json.loads(self.stream.readline(384 * 1024))
+
+    def set_journal(self, enabled):
+        with self.lock:
+            self.channel.sendall(b'journal-on\n' if enabled else b'journal-off\n')
+            if self.stream.readline(16) != b'ok\n':
+                raise Problem(tr('Не удалось изменить журнал соединений.'))
+
     def set_filter_logging(self, active):
         with self.lock:
             self.channel.sendall(b'filter-log-on\n' if active else b'filter-log-off\n')

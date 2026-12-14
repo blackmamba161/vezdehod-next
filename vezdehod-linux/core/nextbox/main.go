@@ -141,8 +141,19 @@ func run() error {
 			fmt.Println("ok")
 			continue
 		}
-		if command == "filter-events\n" {
-			line, err := json.Marshal(nextlog.Snapshot())
+		if command == "journal-on\n" || command == "journal-off\n" {
+			nextlog.SetJournal(command == "journal-on\n")
+			fmt.Println("ok")
+			continue
+		}
+		if command == "filter-events\n" || command == "journal\n" {
+			var events any
+			if command == "journal\n" {
+				events = nextlog.Decisions()
+			} else {
+				events = nextlog.Snapshot()
+			}
+			line, err := json.Marshal(events)
 			if err != nil {
 				return err
 			}

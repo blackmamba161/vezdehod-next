@@ -27,6 +27,10 @@ class TestWindow:
         self.busy = self.session = self.cancel = self.ping_sub = None
         self.exiting = False
         self.health_pending = None
+        self.ip_pending = self.ip_proc = None
+        self.journal_router = None
+        self.journal_version = 0
+        self.exit_address = self.exit_country = self.exit_network = ''
         self.wake_pending = False
         self.log_event = Mock()
         self.notify_connection = Mock()
@@ -42,14 +46,43 @@ class TestWindow:
 class WindowTests(unittest.TestCase):
     def test_ip_result_cannot_replace_new_session_address(self):
         w = TestWindow()
-        w.session = Mock()
+        w.session = app.Session()
+        w.session.proc = object()
         w.exit_address = '203.0.113.8'
         old = Future()
-        old.set_result('192.0.2.7')
+        old.set_result(('192.0.2.7', 'ee', 'Estonia'))
+        new = w.ip_pending = Future()
         app.Window.ip_ready(w, w.session, object(), old)
         self.assertEqual(w.exit_address, '203.0.113.8')
-        app.Window.ip_ready(w, w.session, w.session.proc, old)
-        self.assertEqual(w.exit_address, '192.0.2.7')
+        self.assertIs(w.ip_pending, new)
+        new.set_result(('192.0.2.9', 'fr', 'France'))
+        app.Window.ip_ready(w, w.session, w.session.proc, new)
+        self.assertEqual((w.exit_address, w.exit_country), ('192.0.2.9', 'fr'))
+
+    def test_sidebar_automatically_checks_once_per_transport(self):
+        w = TestWindow()
+        w.session = app.Session()
+        w.session.proc = object()
+        w.session.endpoint = (20808, 'test')
+        w.lookup_ip = lambda: app.Window.lookup_ip(w)
+        w.ip_ready = Mock()
+        for key in ('ip_value', 'address_bar', 'ip_copy', 'ip_flag', 'ip_network', 'inspect_ip'):
+            setattr(w, key, Mock())
+        app.Window.update_exit_ip(w, False)
+        w.probes.submit.assert_not_called()
+        app.Window.update_exit_ip(w, True)
+        app.Window.update_exit_ip(w, True)
+        w.probes.submit.assert_called_once_with(app.exit_ip_info, 20808, 'test')
+        w.ip_pending = None
+        w.exit_address, w.exit_country = '192.0.2.1', 'ee'
+        app.Window.update_exit_ip(w, True)
+        w.ip_value.set_text.assert_called_with('192.0.2.1')
+        w.ip_flag.set_visible.assert_called_with(True)
+        w.session.proc = object()
+        app.Window.update_exit_ip(w, True)
+        self.assertEqual(w.probes.submit.call_count, 2)
+        self.assertEqual((w.exit_address, w.exit_country), ('', ''))
+        w.ip_flag.set_visible.assert_called_with(False)
 
     def test_copy_subscription_only_on_request(self):
         w = TestWindow()

@@ -1,6 +1,7 @@
 import json
 import ipaddress
 import subprocess
+import time
 from functools import cache
 from pathlib import Path
 
@@ -895,7 +896,8 @@ def protection_panel(window):
 
 
 def diagnostic_text(session, events):
-    activity = ['\n' + tr('События')] + [f'{when}  {message}' for when, message in reversed(events)] if events else []
+    activity = (['\n' + tr('События')] + [time.strftime('%H:%M:%S', time.localtime(when)) + '  ' + message
+                                       for when, message in reversed(events)]) if events else []
     if session is None:
         return '\n'.join([tr('Проверка доступна при подключённом TUN.'), *activity])
     yes, no = tr('Работает'), tr('Нет ответа')
@@ -1012,21 +1014,37 @@ def settings_page(window):
         group.append(line(title, hint, control, f'vz-{icon}-symbolic', hint))
         return control
     automatic = tr('Автоматически')
+    def wifi_status(*_):
+        network = wifi_id()
+        ident = prefs['wifi'].get(network)
+        name = next((n['name'] for sub in window.subs for n in sub['nodes'] if n['id'] == ident), None)
+        text = (tr('Нет активной сети Wi-Fi') if not network else tr('Привязки к текущей сети нет.') if not ident
+                else tr('При запуске: {}', name or tr('Сервер недоступен')))
+        wifi_detail.set_text(text)
+        wifi_detail.set_tooltip_text(text)
+        remember_button.set_sensitive(bool(network and window.state['selected']))
+        forget_button.set_sensitive(bool(network and ident))
+
     def remember():
         network = wifi_id()
-        if not network or not window.sub:
+        node = window.current_node()
+        if not network or not node:
             window.note.set_text(tr('Нужны активная сеть Wi-Fi и выбранный сервер.'))
             return
-        prefs['wifi'][network] = window.state['selected']
+        prefs['wifi'][network] = node['id']
         window.persist()
-        window.note.set_text(tr('Для этой сети сохранён сервер: ') + window.current.get_text())
+        wifi_status()
+        window.note.set_text(tr('Для этой сети сохранён сервер: ') + node['name'])
     def forget():
         prefs['wifi'].pop(wifi_id(), None)
         window.persist()
+        wifi_status()
         window.note.set_text(tr('Привязки к текущей сети нет.'))
     actions = box(spacing=6)
-    actions.append(button(tr('Запомнить текущий'), remember, 'document-save-symbolic', 'tool'))
-    actions.append(button(tr('Забыть для этой сети'), forget, 'edit-clear-symbolic', 'mini'))
+    remember_button = button(tr('Запомнить'), remember, style='wifi-action')
+    forget_button = button(tr('Забыть'), forget, style='wifi-action')
+    actions.append(remember_button)
+    actions.append(forget_button)
     port = number('port', 1024, 65535)
 
     style_side, desktop_side = settings_columns(pages['appearance'])
@@ -1324,8 +1342,10 @@ def settings_page(window):
            tr('На резерве проверять основной сервер раз в 3 минуты.'))
     option(servers, 'fastest', tr('Выбирать по минимальной задержке'), None, 'vz-pulse-symbolic',
            tr('Использует свежие замеры выбранной подписки. Привязка Wi-Fi важнее.'))
-    servers.append(line(tr('Сервер для Wi-Fi'), tr('Выбирать при запуске в текущей сети'), actions,
-                        'vz-wifi-symbolic', tr('Выбирать при запуске в текущей сети')))
+    wifi_row = form_row(servers, tr('Сервер для Wi-Fi'), tr('Выбирать при запуске в текущей сети'), actions)
+    wifi_detail = wifi_row.get_first_child().get_last_child()
+    wifi_row.connect('map', wifi_status)
+    window.refresh_wifi = wifi_status
     option(subscriptions, 'show_offline', tr('Показывать недоступные'), tr('Серверы без ответа при последнем замере'),
            'vz-servers-symbolic', tr('Серверы без ответа при последнем замере'))
     option(subscriptions, 'auto_subscriptions', tr('Автообновление подписок'), None, 'vz-arrows-symbolic')
@@ -1359,7 +1379,8 @@ def settings_page(window):
            'vz-speed-symbolic', tr('Загрузка через TUN рядом со значком'))
     sidebar = settings_group(style_side, tr('Панель подключения'), 'pulse')
     option(sidebar, 'sidebar_stats', tr('Показывать таймер и трафик слева'), None, 'vz-pulse-symbolic', default=True)
-    option(sidebar, 'sidebar_ip', tr('Показывать кнопку IP слева'), None, 'vz-globe-symbolic', default=True)
+    option(sidebar, 'sidebar_ip', tr('IP выхода и флаг страны'), None, 'vz-globe-symbolic',
+           tr('Определять автоматически через VPN при подключении и смене сервера.'), default=True)
     option(sidebar, 'sidebar_chart', tr('График скорости'), None, 'vz-speed-symbolic', default=True)
     notifications = settings_group(desktop_side, tr('Уведомления'), 'tray')
     option(notifications, 'notifications', tr('Уведомления о подключении'), None, 'vz-bolt-symbolic')
@@ -1425,38 +1446,87 @@ def settings_page(window):
         form_row(exit_group if key in ('ip', 'provider') else network_group, title, '', value)
     window.speed_test = button(tr('Измерить скачивание'), window.measure_speed, style='mini')
     form_row(exit_group, tr('Тест скорости через VPN'), tr('По запросу скачивает 4 МиБ с Cloudflare через активный профиль.'), window.speed_test)
-    option(exit_group, 'ip_location', tr('Страна и провайдер IP выхода'), None, 'vz-globe-symbolic',
-           tr('При нажатии «Показать IP» обращается к ipwho.is через VPN.'))
+    option(exit_group, 'ip_location', tr('Показывать страну и провайдера текстом'), None, 'vz-globe-symbolic',
+           tr('Данные IP выхода от ipwho.is через VPN.'))
     def route_preview():
         window.stack.set_visible_child_name('rules')
         window.rules.preview()
-    process_group = section(tr('Определение приложений'), 'rules', 'diagnostics',
-                            button(tr('Проверить маршрут'), route_preview, style='rule-link'))
-    measurements = box(spacing=10, style='metrics')
-    measurements.set_homogeneous(True)
-    process_group.append(measurements)
-    window.process_values = {}
-    for key, title in [('recognized', tr('Распознано')), ('misses', tr('Не распознано')),
-                       ('vpn', tr('Через VPN')), ('direct', tr('Напрямую'))]:
-        tile = box(True, 4)
-        value = label('—', 'metric-number', True)
-        window.process_values[key] = value
-        tile.append(value)
-        tile.append(label(title, 'setting-detail', True))
-        measurements.append(tile)
-    report = Gtk.Expander(label=tr('Журнал событий'))
-    window.diagnostic = label('', 'setting-detail', True)
-    window.diagnostic.set_ellipsize(Pango.EllipsizeMode.NONE)
-    window.diagnostic.set_wrap(True)
-    report.set_child(window.diagnostic)
+    journal = section(tr('Журнал событий'), 'layers', 'diagnostics',
+                      button(tr('Очистить'), window.clear_journal, style='rule-link'))
+    window.journal_switch = switch(window.journal_router is not None, window.set_journal)
+    form_row(journal, tr('Записывать маршруты приложений'),
+             tr('До 128 записей в памяти. Домены исключены из отчёта. Выключение удаляет записи соединений.'),
+             window.journal_switch)
+    filters = box(spacing=8, style='journal-tools')
+    query = Gtk.SearchEntry(placeholder_text=tr('Поиск по приложению, домену или событию'), hexpand=True)
+    kinds = [('all', tr('Все события')), ('system', tr('Система')), ('vpn', tr('Через VPN')),
+             ('direct', tr('Напрямую')), ('block', tr('Блокировки'))]
+    kind = dropdown([caption for _, caption in kinds])
+    filters.append(query)
+    filters.append(kind)
+    journal.append(filters)
+    scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=142,
+                                max_content_height=300, propagate_natural_height=True)
+    log = box(True, 0, 'journal-list')
+    scroll.set_child(log)
+    journal.append(scroll)
+    previous = None
+
+    def draw_journal(*_):
+        nonlocal previous
+        selected = kinds[kind.get_selected()][0]
+        text = query.get_text().strip().casefold()
+        rows = [(stamp, 'system', '', message, '') for stamp, message in window.events]
+        for event in window.route_events:
+            process = ''.join(c for c in event['process'] if c.isprintable()) or tr('Неизвестный процесс')
+            decision = event['route']
+            route = tr('VPN-сервер для правила') if decision == 'server' else tr(routes.TARGETS[decision])
+            number = event.get('rule')
+            if number is not None:
+                route += f' · №{number + 1}'
+            rows.append((event['time'], 'vpn' if decision == 'server' else decision, process,
+                         event['domain'] or '—', event['network'].upper() + ' · ' + route))
+        rows = [r for r in rows if (selected == 'all' or selected == r[1]) and text in ' '.join(r[2:]).casefold()]
+        rows.sort(key=lambda r: r[0], reverse=True)
+        if rows == previous:
+            return
+        previous = rows
+        while (child := log.get_first_child()) is not None:
+            log.remove(child)
+        if not rows:
+            log.append(label(tr('Нет совпадений') if text else tr('Пока нет записей.'), 'muted'))
+        for stamp, category, process, message, decision in rows:
+            row = box(spacing=12, style='journal-row')
+            row.append(label(time.strftime('%H:%M:%S', time.localtime(stamp)), 'journal-time'))
+            source = label(process or tr('Система'), 'journal-source')
+            source.set_max_width_chars(16)
+            source.set_ellipsize(Pango.EllipsizeMode.END)
+            source.set_tooltip_text(source.get_text())
+            row.append(source)
+            detail = label(message, 'heading', True)
+            detail.set_tooltip_text(message)
+            detail.set_selectable(True)
+            row.append(detail)
+            if decision:
+                badge = label(decision, 'route-badge')
+                badge.add_css_class('route-' + category)
+                badge.set_valign(Gtk.Align.CENTER)
+                row.append(badge)
+            log.append(row)
+
+    window.draw_journal = draw_journal
+    query.connect('search-changed', draw_journal)
+    kind.connect('notify::selected', draw_journal)
+    def copy_report():
+        session = window.session if window.state['mode'] == 'tun' else None
+        window.get_clipboard().set(diagnostic_text(session, window.events))
     controls = box(spacing=8, style='diagnostic-actions')
     controls.append(button(tr('Проверка DNS'), lambda: tabs['dns'].set_active(True)))
+    controls.append(button(tr('Проверить маршрут'), route_preview))
     controls.append(label('', expand=True))
-    controls.append(button(tr('Копировать отчёт без IP и ссылок'),
-                           lambda: window.get_clipboard().set(window.diagnostic.get_text()), style='rule-link'))
-    process_group.append(controls)
-    process_group.append(report)
-    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next4   ·   Xray 26.11.9   ·   sing-box 1.12.25',
+    controls.append(button(tr('Копировать отчёт без IP и ссылок'), copy_report, style='rule-link'))
+    journal.append(controls)
+    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next5   ·   Xray 26.11.9   ·   sing-box 1.12.25',
                                      'versions', True))
     def align_values(container, group):
         for child in container:

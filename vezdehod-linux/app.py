@@ -17,11 +17,11 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
 import i18n
 from i18n import tr
-from engine import ROOT, Session, download, download_speed, exit_ip, exit_ip_info, probe, release_guard, tunnel_health
+from engine import ROOT, Session, download, download_speed, exit_ip_info, probe, release_guard, tunnel_health
 from profiles import PING_LIFETIME, Problem, best_node, display_name, load, ping_order, recent, save
 from tray import Traffic, Tray, volume, rate, proxy_counts
 from chart import gauge, texture
-from views import (RulesView, action_button, box, button, clickable, diagnostic_text, icon_label, label, language_dropdown,
+from views import (RulesView, action_button, box, button, clickable, icon_label, label, language_dropdown,
                    page_heading, preferences, settings_page, wifi_id)
 
 
@@ -45,7 +45,12 @@ def location(node):
 
 @lru_cache(maxsize=256)
 def flag_image(flag):
-    code = ''.join(chr(ord(c) - ord('🇦') + ord('a')) for c in flag)
+    if FLAGS.fullmatch(flag):
+        code = ''.join(chr(ord(c) - ord('🇦') + ord('a')) for c in flag)
+    elif re.fullmatch('[a-z]{2}', flag):
+        code = flag
+    else:
+        return None
     path = ROOT / 'assets/flags' / (code + '.png')
     if path.is_file():
         return GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 24, 18, False)
@@ -118,10 +123,15 @@ class Window(Gtk.ApplicationWindow):
         self.tray = None
         self.session = self.busy = self.cancel = None
         self.health_pending = self.ip_pending = None
+        self.ip_proc = None
+        self.exit_country = ''
         self.speed_pending = None
         self.stats_pending = None
         self.next_stats = 0
-        self.events = deque(maxlen=20)
+        self.events = deque(maxlen=128)
+        self.route_events = []
+        self.journal_router = None
+        self.journal_version = 0
         self.filter_logged = None
         self.filter_details = []
         self.filter_log_router = None
@@ -260,24 +270,16 @@ class Window(Gtk.ApplicationWindow):
             self.idle_panel.append(jump)
         side.append(self.idle_panel)
         self.timer = label('00:00:00', 'clock')
-        self.ip_button = button('', self.lookup_ip, style='ip-address')
-        self.ip_button.set_halign(Gtk.Align.CENTER)
-        self.ip_button.set_tooltip_text(tr('Запросить IP выхода через профиль на api64.ipify.org'))
-        self.address_bar = address = box(spacing=3, style='address-bar')
-        address.append(Gtk.Image(icon_name='vz-globe-symbolic', pixel_size=16))
-        self.ip_button.set_hexpand(True)
-        self.ip_button.set_halign(Gtk.Align.FILL)
-        self.ip_button.set_child(label('', 'ip-value', True))
-        address.append(self.ip_button)
+        self.address_bar = address = box(spacing=9, style='address-bar')
+        self.ip_flag = Gtk.Image(pixel_size=24)
+        self.ip_value = label('', 'ip-value', True)
+        self.ip_value.set_selectable(True)
+        self.ip_value.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        address.append(self.ip_flag)
+        address.append(self.ip_value)
         self.ip_copy = button(tr('Копировать IP'), self.copy_ip, 'edit-copy-symbolic', 'mini')
-        self.ip_hide = button(tr('Скрыть IP'), self.hide_ip, 'view-conceal-symbolic', 'mini')
-        address.append(self.ip_hide)
         address.append(self.ip_copy)
         side.append(address)
-        self.ip_network = label('', 'ip-network')
-        self.ip_network.set_ellipsize(Pango.EllipsizeMode.END)
-        self.ip_network.set_max_width_chars(28)
-        side.append(self.ip_network)
         side.append(self.timer)
         self.graph_slot = graph_slot = Gtk.Overlay(vexpand=True)
         graph_slot.set_size_request(-1, 44)
@@ -519,6 +521,7 @@ class Window(Gtk.ApplicationWindow):
 
         def switched(delay):
             self.active_node, self.active_index = node, self.index
+            self.log_event(tr('Сервер изменён · HTTPS {} мс', delay))
             self.remember(node)
             node.update(ms=delay, checked=time.time())
             self.result(node)
@@ -530,6 +533,7 @@ class Window(Gtk.ApplicationWindow):
         self.job(tr('Переключение…'), lambda: session.switch(node, old, mode, prefs), switched)
 
     def disconnected(self, *_):
+        self.log_event(tr('Отключено'))
         self.session = self.active_node = self.active_index = None
         self.exit_address = self.exit_network = ''
         self.wake_pending = False
@@ -569,14 +573,33 @@ class Window(Gtk.ApplicationWindow):
 
     def lookup_ip(self):
         session = self.session
-        if not session or not session.endpoint or self.ip_pending or self.busy:
+        if not session or not session.endpoint or self.busy or self.exiting:
             return
         proc = session.proc
-        self.exit_address = self.exit_network = ''
-        lookup = exit_ip_info if self.prefs.get('ip_location') else exit_ip
-        self.ip_pending = self.probes.submit(lookup, *session.endpoint)
+        if not proc or (self.ip_pending and self.ip_proc is proc):
+            return
+        self.ip_proc = proc
+        self.exit_address = self.exit_country = self.exit_network = ''
+        self.ip_pending = self.probes.submit(exit_ip_info, *session.endpoint)
         self.ip_pending.add_done_callback(lambda future: GLib.idle_add(self.ip_ready, session, proc, future))
-        self.controls()
+        self.inspect_ip.set_sensitive(False)
+
+    def update_exit_ip(self, show_ip):
+        session = self.session
+        if not session or session.proc is not self.ip_proc:
+            self.ip_proc = self.ip_pending = None
+            self.exit_address = self.exit_country = self.exit_network = ''
+        if show_ip and self.ip_proc is None and not session.last_error:
+            self.lookup_ip()
+        self.address_bar.set_visible(show_ip)
+        self.ip_value.set_text(self.exit_address or ('…' if self.ip_pending else '—'))
+        self.ip_value.set_tooltip_text(self.exit_address or (None if self.ip_pending else tr('Не удалось определить IP выхода.')))
+        image = flag_image(self.exit_country) if self.exit_address else None
+        if image:
+            self.ip_flag.set_from_pixbuf(image)
+        self.ip_flag.set_visible(bool(image))
+        self.ip_flag.set_tooltip_text(self.exit_country.upper() if image else None)
+        self.ip_copy.set_sensitive(bool(self.exit_address))
 
     def measure_speed(self):
         session = self.session
@@ -595,8 +618,10 @@ class Window(Gtk.ApplicationWindow):
         if self.session is session and session.proc is proc and not self.busy:
             try:
                 session.last_speed = future.result()
+                self.log_event(tr('Скачивание через VPN: {}', rate(session.last_speed)))
             except (Problem, OSError, subprocess.SubprocessError):
                 session.last_speed = None
+                self.log_event(tr('Не удалось измерить скорость скачивания.'))
                 self.note.set_text(tr('Не удалось измерить скорость скачивания.'))
         self.controls()
 
@@ -604,14 +629,39 @@ class Window(Gtk.ApplicationWindow):
         if self.exit_address:
             self.get_clipboard().set(self.exit_address)
 
-    def hide_ip(self):
-        self.exit_address = self.exit_network = ''
-        self.controls()
-
     def log_event(self, message):
         # Feed this only fixed status strings, never profile names or endpoints.
-        if not self.events or self.events[-1][1] != message:
-            self.events.append((time.strftime('%H:%M:%S'), message))
+        self.events.append((time.time(), message))
+
+    def set_journal(self, enabled):
+        router = self.session.router if self.session else None
+        self.journal_version += 1
+        version = self.journal_version
+        self.route_events = []
+        self.journal_router = router if enabled else None
+        self.draw_journal()
+        if not router:
+            return
+        def finish(result):
+            if self.exiting or version != self.journal_version:
+                return
+            try:
+                result.result()
+            except (OSError, ValueError, Problem):
+                self.journal_router = None
+                self.journal_switch.set_active(False)
+                self.log_event(tr('Не удалось изменить журнал соединений.'))
+                self.draw_journal()
+            self.next_stats = 0
+        self.worker.submit(router.set_journal, enabled).add_done_callback(lambda f: GLib.idle_add(finish, f))
+
+    def clear_journal(self):
+        self.events.clear()
+        if self.journal_router:
+            self.set_journal(True)
+        else:
+            self.route_events = []
+            self.draw_journal()
 
     def log_filter_activity(self, session):
         if not self.prefs.get('filter_events'):
@@ -649,15 +699,18 @@ class Window(Gtk.ApplicationWindow):
             self.get_application().send_notification(preference, notice)
 
     def ip_ready(self, session, proc, future):
+        if self.ip_pending is not future:
+            return
         self.ip_pending = None
         if self.exiting:
             return
-        if self.session is session and session.proc is proc and not self.busy:
+        if self.session is session and session.proc is proc and not session.last_error:
             try:
-                result = future.result()
-                self.exit_address, self.exit_network = result if isinstance(result, tuple) else (result, '')
+                self.exit_address, self.exit_country, self.exit_network = future.result()
+                self.log_event(tr('IP выхода определён'))
             except (Problem, OSError, subprocess.SubprocessError, ValueError):
-                self.note.set_text(tr('Не удалось определить IP выхода.'))
+                self.exit_address = self.exit_country = self.exit_network = ''
+                self.log_event(tr('Не удалось определить IP выхода.'))
         self.controls()
 
     def controls(self):
@@ -673,17 +726,7 @@ class Window(Gtk.ApplicationWindow):
         if tun and policy.get('strict'):
             self.route_info.set_text(tr('Строгий режим TUN'))
         show_ip = live and tun and self.prefs.get('sidebar_ip', True)
-        self.address_bar.set_visible(show_ip)
-        self.ip_button.set_sensitive(live and bool(self.session.endpoint) and not self.ip_pending and not self.busy)
-        self.ip_button.get_child().set_text(self.exit_address or ('…' if self.ip_pending else tr('Показать IP выхода')))
-        self.ip_button.set_tooltip_text(tr('Запросить IP выхода, страну и провайдера через ipwho.is') if
-                                        self.prefs.get('ip_location') else
-                                        tr('Запросить IP выхода через профиль на api64.ipify.org'))
-        self.ip_network.set_visible(show_ip and bool(self.exit_address and self.exit_network) and self.prefs.get('ip_location', False))
-        self.ip_network.set_text(self.exit_network)
-        self.ip_network.set_tooltip_text(self.exit_network)
-        for control in (self.ip_copy, self.ip_hide):
-            control.set_visible(show_ip and bool(self.exit_address))
+        self.update_exit_ip(show_ip)
         self.idle_panel.set_visible(not live)
         show_stats = live and self.prefs.get('sidebar_stats', True)
         for w in (self.timer, self.graph_slot, self.rates, self.total):
@@ -779,11 +822,18 @@ class Window(Gtk.ApplicationWindow):
             channel = 'DNS' if event['kind'] == 'dns' else 'TUN'
             details.append(f"{when}  {channel}  {event['domain']}")
         self.filter_detail_view.get_buffer().set_text('\n'.join(details) if details else tr('Пока нет записей.'))
-        self.diagnostic.set_text(diagnostic_text(self.session if tun else None, self.events))
+        router = self.session.router if live and tun else None
+        if self.journal_router is not None and self.journal_router is not router:
+            self.journal_router = None
+            self.route_events = []
+            self.journal_version += 1
+            self.journal_switch.set_active(False)
+        self.journal_switch.set_sensitive(router is not None and not self.busy)
+        self.draw_journal()
         self.update_diagnostics(self.session if tun else None)
         self.check_now.set_sensitive(live and tun and not self.busy and not self.health_pending and bool(self.session.proc))
         self.dns_check.set_sensitive(self.check_now.get_sensitive())
-        self.inspect_ip.set_sensitive(self.ip_button.get_sensitive())
+        self.inspect_ip.set_sensitive(live and tun and bool(self.session.endpoint) and not self.ip_pending and not self.busy)
         self.speed_test.set_sensitive(live and tun and bool(self.session.endpoint) and not self.busy and not self.speed_pending)
         self.release_guard_button.set_sensitive(idle)
         self.refresh_backup()
@@ -827,11 +877,6 @@ class Window(Gtk.ApplicationWindow):
             widget.set_text(text or '—')
             widget.set_tooltip_text(text or None)
             widget.set_css_classes(['metric-value', 'good' if value is True else 'bad' if value is False else 'unknown'])
-        for key, widget in self.process_values.items():
-            number = data.get(key)
-            if key == 'recognized' and 'lookups' in data:
-                number = max(0, data['lookups'] - data.get('misses', 0))
-            widget.set_text('—' if number is None else f'{number:,}'.replace(',', ' '))
 
     def row_controls(self, ident, row):
         selected = (self.index == self.active_index and ident == self.active_node['id'] if self.session
@@ -1097,6 +1142,8 @@ class Window(Gtk.ApplicationWindow):
 
         def finish(value, error):
             self.busy = None
+            if error:
+                self.log_event(title.rstrip('…') + ' · ' + tr('Ошибка'))
             if error and self.session and self.session.proc is None and self.session.tun_fd is None:
                 self.disconnected()
             if subscription:
@@ -1274,6 +1321,8 @@ class Window(Gtk.ApplicationWindow):
 
     def network_changed(self, _bus, _sender, _path, _interface, _signal, parameters):
         _, changed, _ = parameters.unpack()
+        if 'PrimaryConnection' in changed and self.stack.get_visible_child_name() == 'settings' and getattr(self, 'settings_section', '') == 'servers':
+            self.refresh_wifi()
         if (self.session and self.session.tun_fd is not None and self.prefs.get('check_network', True)
                 and changed.get('PrimaryConnection', '/') != '/'):
             self.wake_pending = True
@@ -1310,12 +1359,20 @@ class Window(Gtk.ApplicationWindow):
                 delay, session.stats, error = future.result()
                 if error:
                     self.exit_address = self.exit_network = ''
-                if error != session.last_error:
-                    self.log_event(tr('Проверка не прошла') if error else tr('Проверки снова проходят'))
+                elif not self.ip_pending and not self.exit_address:
+                    self.ip_proc = None
+                if error:
+                    self.log_event(error)
+                else:
+                    self.log_event(tr('HTTPS проверен  ·  {} мс', delay))
+                if session.stats.get('fallbacks', 0) > getattr(session, 'logged_fallbacks', 0):
+                    self.log_event(tr('Использован резервный DNS'))
+                session.logged_fallbacks = session.stats.get('fallbacks', 0)
                 session.checked(delay, error)
             except (Problem, OSError, subprocess.SubprocessError, ValueError) as exc:
                 self.exit_address = self.exit_network = ''
                 session.checked(None, str(exc) if isinstance(exc, Problem) else tr('Проверка не прошла'))
+                self.log_event(tr('Проверка не прошла'))
             if wake and session.last_error:
                 session.failures = self.active_prefs.get('health_errors', 3)
         self.controls()
@@ -1396,12 +1453,14 @@ class Window(Gtk.ApplicationWindow):
         if not visible and not self.prefs.get('filter_events'):
             return
         router = session.router
+        read_routes = visible and self.settings_section == 'diagnostics' and self.journal_router is router
+        version = self.journal_version
         read_events = (self.prefs.get('filter_details', False) and tab == 'settings' and
                        getattr(self, 'settings_section', '') == 'filters')
-        self.next_stats = now + 3
+        self.next_stats = now + (1 if read_routes else 3)
         def with_events():
-            return router.report(), router.filter_log()
-        self.stats_pending = self.probes.submit(with_events if read_events else router.report)
+            return router.report(), router.journal() if read_routes else router.filter_log()
+        self.stats_pending = self.probes.submit(with_events if read_events or read_routes else router.report)
 
         def finish(future):
             self.stats_pending = None
@@ -1409,7 +1468,13 @@ class Window(Gtk.ApplicationWindow):
                 return
             try:
                 result = future.result()
-                if read_events:
+                if read_routes:
+                    stats, entries = result
+                    if self.journal_router is router and version == self.journal_version:
+                        for item in entries:
+                            item['rule'] = session.hit_map.get(str(item['index']))
+                        self.route_events = entries
+                elif read_events:
                     stats, domains = result
                     if self.prefs.get('filter_details', False):
                         self.filter_details = domains

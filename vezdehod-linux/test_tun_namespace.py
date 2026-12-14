@@ -240,9 +240,19 @@ def scenarios(port, udp):
         try:
             session.start(node, 'tun', prefs=prefs)
             assert browser_route('selected.test') == b'vpn'
+            assert session.router.journal() == []
+            session.router.set_journal(True)
             assert browser_route('app.selected.test') == b'vpn'
             assert browser_route('notselected.test') == b'direct'
             assert browser_route('other.test') == b'direct'
+            entries = session.router.journal()
+            assert [(r['domain'], r['route']) for r in entries] == [
+                ('other.test', 'direct'), ('notselected.test', 'direct'), ('app.selected.test', 'vpn')], entries
+            assert all(r['network'] == 'tcp' and r['process'] == Path(sys.executable).resolve().name for r in entries)
+            assert 'app.selected.test' not in str(session.router.report())
+            session.router.set_journal(False)
+            assert session.router.journal() == []
+            print('Route journal: app, domain, TCP, VPN/direct decisions and clear verified')
             direct()
             assert browser_route('cover.test') == b'direct'
             for kind in (1, 65):

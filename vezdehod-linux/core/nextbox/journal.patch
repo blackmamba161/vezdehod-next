@@ -1,0 +1,58 @@
+--- a/route/route.go
++++ b/route/route.go
+@@ -98,7 +98,7 @@
+ 	if deadline.NeedAdditionalReadDeadline(conn) {
+ 		conn = deadline.NewConn(conn)
+ 	}
+-	selectedRule, _, buffers, _, err := r.matchRule(ctx, &metadata, false, conn, nil)
++	selectedRule, decisionIndex, buffers, _, err := r.matchRule(ctx, &metadata, false, conn, nil)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -118,6 +118,7 @@
+ 			}
+ 		case *R.RuleActionReject:
+ 			Rejections.Add(1)
++			nextlog.Route(&metadata, decisionIndex, "block")
+ 			buf.ReleaseMulti(buffers)
+ 			return action.Error(ctx)
+ 		case *R.RuleActionHijackDNS:
+@@ -140,6 +141,10 @@
+ 	for _, buffer := range buffers {
+ 		conn = bufio.NewCachedConn(conn, buffer)
+ 	}
++	if selectedRule == nil {
++		decisionIndex = -1
++	}
++	nextlog.Route(&metadata, decisionIndex, selectedOutbound.Tag())
+ 	if selectedOutbound.Tag() == "direct" {
+ 		DirectCount.Add(1)
+ 	} else {
+@@ -218,7 +223,7 @@
+ 		conn = deadline.NewPacketConn(bufio.NewNetPacketConn(conn))
+ 	}*/
+ 
+-	selectedRule, _, _, packetBuffers, err := r.matchRule(ctx, &metadata, false, nil, conn)
++	selectedRule, decisionIndex, _, packetBuffers, err := r.matchRule(ctx, &metadata, false, nil, conn)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -239,6 +244,7 @@
+ 			}
+ 		case *R.RuleActionReject:
+ 			Rejections.Add(1)
++			nextlog.Route(&metadata, decisionIndex, "block")
+ 			N.ReleaseMultiPacketBuffer(packetBuffers)
+ 			return action.Error(ctx)
+ 		case *R.RuleActionHijackDNS:
+@@ -257,6 +263,10 @@
+ 		conn = bufio.NewCachedPacketConn(conn, buffer.Buffer, buffer.Destination)
+ 		N.PutPacketBuffer(buffer)
+ 	}
++	if selectedRule == nil {
++		decisionIndex = -1
++	}
++	nextlog.Route(&metadata, decisionIndex, selectedOutbound.Tag())
+ 	if selectedOutbound.Tag() == "direct" {
+ 		DirectCount.Add(1)
+ 	} else {

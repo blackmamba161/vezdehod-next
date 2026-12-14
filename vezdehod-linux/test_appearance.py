@@ -88,6 +88,41 @@ class AppearanceTests(unittest.TestCase):
                 window.destroy()
 
     @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
+    def test_journal_filters_and_private_report(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(profiles, 'HOME', Path(directory)), \
+             patch.object(app, 'Tray', return_value=None), patch.object(app.GLib, 'timeout_add_seconds'), \
+             patch('views.routes.legacy', return_value=[]):
+            gtk = app.Gtk.Application(application_id='local.blackmamba.VezdehodNext.JournalTest',
+                                      flags=Gio.ApplicationFlags.NON_UNIQUE)
+            gtk.register()
+            window = app.Window(gtk)
+            try:
+                window.log_event('Ready')
+                window.route_events = [dict(time=123, process='chrome', network='tcp', domain='private.test', route='vpn', rule=1),
+                                       dict(time=124, process='mail', network='udp', domain='mail.test', route='direct', rule=None)]
+                window.draw_journal()
+                deck = window.settings.get_child().get_last_child().get_first_child().get_next_sibling()
+                panel = deck.get_child_by_name('diagnostics').get_child().get_child().get_last_child()
+                _, _, tools, scroll, actions = list(panel)
+                rows = scroll.get_child().get_child()
+                self.assertEqual(len(list(rows)), 3)
+                tools.get_first_child().set_text('private.test')
+                tools.get_first_child().emit('search-changed')
+                self.assertEqual(len(list(rows)), 1)
+                self.assertEqual(list(rows.get_first_child())[1].get_text(), 'chrome')
+                self.assertIn('№2', rows.get_first_child().get_last_child().get_text())
+                with patch.object(window, 'get_clipboard') as clipboard:
+                    actions.get_last_child().emit('clicked')
+                    report = clipboard.return_value.set.call_args.args[0]
+                    self.assertIn('Ready', report)
+                    self.assertNotIn('private.test', report)
+                window.clear_journal()
+                self.assertFalse(window.events or window.route_events)
+            finally:
+                window.exiting = True
+                window.destroy()
+
+    @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
     def test_filter_library_controls(self):
         prefs = {'policy': {'enabled': False, 'items': []}}
         w = Mock(prefs=prefs)
