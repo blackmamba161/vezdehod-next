@@ -5,14 +5,12 @@
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **GTK 4** · **Linux amd64** · **Xray-core 26.11.9** · **GPLv3**
+  **0.3.14 · Current source** · **Linux amd64** · **Xray-core 26.11.9** · **GPLv3**
 
-  **[Download release v0.3.8 · Linux amd64 (.deb)](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb)** · [All releases](https://github.com/blackmamba161/vezdehod-next/releases)
-
-  [Install](#install) · [Routing](#routing) · [Ads and trackers](#ads-and-trackers) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
+  [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
 
-**Source version: 0.3.14.** The screenshots below show the current source build. The published v0.3.8 installer predates mixed app rules and ad filtering. [Build from source](#build-from-source) for these features.
+**Screenshots:** [Servers](docs/screenshots/servers.png) · [Rules](docs/screenshots/rules.png) · [Settings](docs/screenshots/settings.png) · [Ads and trackers](docs/screenshots/protection.png)
 
 ![Servers: a connected Helsinki profile, favorites and HTTPS latency results in the dark Snowboard theme](docs/screenshots/servers.png)
 
@@ -31,7 +29,13 @@
 
 ## Install
 
+**For the interface shown above (0.3.14)**, [build from source](#build-from-source) or download the **vezdehod-next-linux-amd64** artifact from a recent successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). GitHub requires sign-in for artifacts. Extract the archive before checking the checksum.
+
 Tested on **Ubuntu 26.04 amd64**, GNOME on Wayland. The package requires GTK 4.16 or later. For system VPN mode, use a local desktop session with NetworkManager, systemd-resolved and polkit.
+
+### Public release · 0.3.8
+
+This older release does not include mixed app rules or the ad filter. [See all published releases](https://github.com/blackmamba161/vezdehod-next/releases).
 
 1. Download the [DEB package](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb) and its [SHA-256 checksum](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb.sha256) into the same directory. No GitHub account is required.
 2. If upgrading, choose **Quit** in the tray first. Closing the window normally just hides it.
@@ -110,7 +114,13 @@ dbus-run-session -- xvfb-run -a /usr/bin/python3 -B -m unittest -v
 sh build.sh
 ```
 
-The build writes `vezdehod-next_0.3.14_amd64.deb` in the repository root. From that directory, run `sudo apt install ./vezdehod-next_0.3.14_amd64.deb` after quitting the previous client. The build verifies the bundled Xray binary and both routing databases against pinned SHA-256 values. It **does not** rebuild the core. For a separate core build, see [the rebuild script](vezdehod-linux/core/rebuild.sh), [Linux patch](vezdehod-linux/core/next-linux.patch) and [socket lookup tests](vezdehod-linux/core/next_lookup_linux_test.go). The reference toolchain is Go 1.27.5.
+The build writes the package in the repository root. Quit the previous client from the tray, then install from the repository root or the extracted CI artifact directory:
+
+```sh
+sudo apt install ./vezdehod-next_0.3.14_amd64.deb
+```
+
+The build verifies the bundled Xray binary and both routing databases against pinned SHA-256 values. It **does not** rebuild the core. For a separate core build, see [the rebuild script](vezdehod-linux/core/rebuild.sh), [Linux patch](vezdehod-linux/core/next-linux.patch) and [socket lookup tests](vezdehod-linux/core/next_lookup_linux_test.go). The reference toolchain is Go 1.27.5.
 
 ### Continuous integration
 
