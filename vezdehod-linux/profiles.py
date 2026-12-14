@@ -1,4 +1,5 @@
 import base64
+from contextlib import contextmanager
 import copy
 import hashlib
 import json
@@ -68,13 +69,19 @@ def load():
 
 
 def save(state, filename='profiles.json'):
+    with prepared_save(state, filename) as commit:
+        commit()
+
+
+@contextmanager
+def prepared_save(state, filename):
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=HOME, mode='w', delete=False) as f:
         try:
             f.write(json.dumps(state, ensure_ascii=False, separators=(',', ':')))
             f.flush()
             os.fsync(f.fileno())
-            os.replace(f.name, HOME / filename)
+            yield lambda: os.replace(f.name, HOME / filename)
         finally:
             Path(f.name).unlink(missing_ok=True)
 

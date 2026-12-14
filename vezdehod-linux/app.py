@@ -18,10 +18,11 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 import i18n
 from i18n import tr
 from engine import ROOT, Session, download, download_speed, exit_ip_info, probe, release_guard, tunnel_health
-from profiles import PING_LIFETIME, Problem, best_node, display_name, load, ping_order, recent, save
+from profiles import PING_LIFETIME, Problem, best_node, display_name, load, ping_order, prepared_save, recent, save
 from tray import Traffic, Tray, volume, rate, proxy_counts
 from chart import TrafficChart, gauge
 from journal import JournalView
+from manual import ManualFilters
 from views import (RulesView, action_button, box, button, clickable, icon_label, label, language_dropdown,
                    page_heading, preferences, settings_page, wifi_id)
 
@@ -133,6 +134,8 @@ class Window(Gtk.ApplicationWindow):
         self.journal_router = None
         self.journal_version = 0
         self.journal_confirmed = 0
+        self.route_undo = None
+        self.manual = ManualFilters(self)
         self.filter_logged = None
         self.filter_details = []
         self.filter_log_router = None
@@ -145,6 +148,7 @@ class Window(Gtk.ApplicationWindow):
         # Linux parent-death signals follow the spawning thread, not just its process.
         self.worker = concurrent.futures.ThreadPoolExecutor(1)
         self.probes = concurrent.futures.ThreadPoolExecutor(4)
+        self.ping_pool = concurrent.futures.ThreadPoolExecutor(4)
         self.ping_jobs = {}
         self.rows = {}
         self.fill_job = None
@@ -174,6 +178,7 @@ class Window(Gtk.ApplicationWindow):
         self.tray = Tray(self.tray_action)
         self.update_tray()
         GLib.timeout_add_seconds(1, self.tick)
+        GLib.timeout_add_seconds(1, self.manual.tick)
         Gio.bus_get(Gio.BusType.SYSTEM, None, self.watch_sleep)
         if self.prefs.get('connect_start') and self.sub and self.selected(self.sub):
             GLib.idle_add(self.toggle)
@@ -310,6 +315,14 @@ class Window(Gtk.ApplicationWindow):
         self.note_timer = None
         self.note.connect('notify::label', self.show_note)
         overlay.add_overlay(self.note)
+        self.manual.attach(overlay)
+        self.route_toast = box(spacing=12, style='manual-toast')
+        self.route_toast.set_halign(Gtk.Align.CENTER)
+        self.route_toast.set_valign(Gtk.Align.END)
+        self.route_toast.append(label(tr('Маршрут изменён')))
+        self.route_toast.append(button(tr('Отменить'), self.undo_routes, style='rule-link'))
+        overlay.add_overlay(self.route_toast)
+        self.route_toast.set_visible(self.route_undo is not None)
         main = box(True, 0, 'main')
         main.add_css_class('servers-page')
         self.add = action_button(tr('Добавить подписку'), self.add_dialog, 'add', 'blue')
@@ -443,6 +456,73 @@ class Window(Gtk.ApplicationWindow):
             save(self.prefs, 'preferences.json')
             self.update_tray()
 
+    def undo_routes(self):
+        if self.route_undo:
+            router, before, after, expiry = self.route_undo
+            if (self.session and router is self.session.router and time.monotonic() < expiry and
+                    after == self.prefs['policy']['items']):
+                self.apply_items(before, undo=True)
+
+    def apply_items(self, items, undo=False):
+        session = self.session
+        policy = self.prefs['policy']
+        if self.busy or self.manual.pending or not session or not session.router:
+            self.note.set_text(tr('Дождись завершения текущей операции.'))
+            return
+        router = session.router
+        active = self.active_prefs['policy']
+        before = copy.deepcopy(active['items'])
+        if items == before:
+            return
+        # A separate draft keeps DNS, guard and other pending preferences out of the live update.
+        draft = dict(self.active_prefs, policy=dict(active, items=items))
+        draft['rule_nodes'] = {**self.active_prefs.get('rule_nodes', {}),
+                               **{n['id']: n for sub in self.subs for n in sub['nodes']}}
+        self.route_undo = None
+        self.route_toast.set_visible(False)
+        self.stack.set_sensitive(False)
+        saved = copy.deepcopy(dict(self.prefs, policy=dict(policy, items=items)))
+        def work():
+            if session.router is not router:
+                raise Problem(tr('Список правил изменился после подключения.'))
+            with prepared_save(saved, 'preferences.json') as commit:
+                session.apply_routes(draft)
+                try:
+                    commit()
+                except OSError:
+                    session.apply_routes(self.active_prefs)
+                    raise
+        def finish(future):
+            self.busy = None
+            self.stack.set_sensitive(True)
+            if self.exiting or self.session is not session or session.router is not router:
+                return
+            self.note.set_text('')
+            try:
+                future.result()
+            except Exception as exc:
+                self.rules.render()
+                Gtk.AlertDialog(message=str(exc) if isinstance(exc, Problem) else tr('Не удалось применить правила.')).show(self)
+            else:
+                active['items'] = copy.deepcopy(items)
+                self.active_prefs['rule_nodes'] = draft['rule_nodes']
+                policy['items'][:] = items
+                self.rules.render()
+                if not undo:
+                    token = self.route_undo = (router, before, copy.deepcopy(items), time.monotonic() + 10)
+                    self.route_toast.set_visible(True)
+                    def expire():
+                        if self.route_undo is token:
+                            self.route_undo = None
+                            self.route_toast.set_visible(False)
+                        return False
+                    GLib.timeout_add(10000, expire)
+            self.controls()
+        self.busy = tr('Применение правил…')
+        self.note.set_text(self.busy)
+        self.controls()
+        self.worker.submit(work).add_done_callback(lambda f: GLib.idle_add(finish, f))
+
     def persist(self):
         save(self.prefs, 'preferences.json')
         network = ('policy', 'mtu', 'mtu_auto', 'port', 'stack', 'ipv6', 'udp', 'kill', 'interval',
@@ -539,6 +619,7 @@ class Window(Gtk.ApplicationWindow):
     def disconnected(self, *_):
         self.log_event(tr('Отключено'))
         self.session = self.active_node = self.active_index = None
+        self.manual.disconnect()
         self.exit_address = self.exit_network = ''
         self.wake_pending = False
         self.filter_logged = None
@@ -1118,8 +1199,13 @@ class Window(Gtk.ApplicationWindow):
         field = slot.get_parent()
         bars = slot.get_prev_sibling()
         if self.ping_sub is self.sub and node['id'] in self.ping_jobs:
-            slot.set_visible_child_name('radar')
-            field.add_css_class('measuring')
+            if self.ping_jobs[node['id']].running():
+                slot.set_visible_child_name('radar')
+                field.add_css_class('measuring')
+            else:
+                slot.set_visible_child_name('value')
+                field.remove_css_class('measuring')
+                ms.set_text('…')
             bars.set_opacity(0)
             field.get_parent().set_tooltip_text(tr('Проверка пинга'))
             return
@@ -1219,6 +1305,8 @@ class Window(Gtk.ApplicationWindow):
             self.update_summary()
             for _, _, n in self.rows.values():
                 self.result(n)
+            if completed:
+                self.sort_results()
         self.controls()
 
     def batch(self, targets=None):
@@ -1236,13 +1324,23 @@ class Window(Gtk.ApplicationWindow):
             self.note.set_text('')
             self.form.set_reveal_child(False)
         direct = bool(self.session and self.state['mode'] == 'tun')
+        interface = self.session.interface if direct else None
+        def started(node, cancel):
+            if self.cancel is cancel and self.ping_sub is self.sub and node['id'] in self.ping_jobs:
+                self.result(node)
+        def check(node, cancel):
+            GLib.idle_add(started, node, cancel)
+            return probe(node, cancel, direct=direct, interface=interface)
+        def completed(future, node):
+            if not future.cancelled():
+                GLib.idle_add(self.ping_done, node, future)
         for node in targets if targets is not None else self.sub['nodes']:
             if node['id'] in self.ping_jobs:
                 continue
             self.ping_total += 1
-            job = self.probes.submit(probe, node, self.cancel, direct=direct)
+            job = self.ping_pool.submit(check, node, self.cancel)
             self.ping_jobs[node['id']] = job
-            job.add_done_callback(lambda future, n=node: GLib.idle_add(self.ping_done, n, future))
+            job.add_done_callback(lambda future, n=node: completed(future, n))
             self.result(node)
         if not self.prefs['show_offline']:
             self.render()
@@ -1266,13 +1364,13 @@ class Window(Gtk.ApplicationWindow):
         if self.ping_sub is self.sub:
             self.result(node)
             self.ping_progress()
-            self.sort_results()
         if self.ping_jobs:
             return
         self.cancel = self.ping_sub = None
         save(self.state)
         self.update_summary()
         if self.prefs['show_offline']:
+            self.sort_results()
             self.controls()
         else:
             self.render()
@@ -1589,8 +1687,9 @@ class Window(Gtk.ApplicationWindow):
                     self.prefs['backup_node'] = remap[self.prefs['backup_node']]
                 for rule in self.prefs['policy']['items']:
                     for item in (rule, *rule.get('items', [])):
-                        if item.get('server') in remap:
-                            item['server'] = remap[item['server']]
+                        for key in ('server', 'default_server'):
+                            if item.get(key) in remap:
+                                item[key] = remap[item[key]]
                 if self.session and self.active_prefs.get('backup_node') in remap:
                     self.active_prefs['backup_node'] = remap[self.active_prefs['backup_node']]
                 if self.session and self.active_index == index:
@@ -1667,6 +1766,7 @@ class Window(Gtk.ApplicationWindow):
         if self.fill_job:
             GLib.source_remove(self.fill_job)
         self.tray.stop()
+        self.ping_pool.shutdown(wait=False, cancel_futures=True)
         self.probes.shutdown(wait=False, cancel_futures=True)
         self.worker.shutdown(wait=False)
         return False

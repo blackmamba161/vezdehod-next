@@ -1,7 +1,6 @@
 package nextlog
 
 import (
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -44,7 +43,12 @@ type Usage struct {
 }
 
 type Decision struct {
+	Revision uint64 `json:"revision"`
+	Path     string `json:"path,omitempty"`
 	Usage
+	Reason  string `json:"reason,omitempty"`
+	Until   int64  `json:"until,omitempty"`
+	Scoped  bool   `json:"scoped,omitempty"`
 	ID      uint64 `json:"id"`
 	Time    int64  `json:"time"`
 	Domain  string `json:"domain"`
@@ -69,15 +73,7 @@ var journal struct {
 }
 
 var started = time.Now()
-var services map[int]string
 var meters = make(map[Owner]*counters)
-
-// Bound a temporary network block to a Linux process instance, not its name.
-// Closing sockets can run onClose synchronously, so never close under journal.Lock.
-type stream struct{ close func() error }
-
-var open = make(map[Identity]map[*stream]struct{})
-var blocked = make(map[Identity]bool)
 
 func processStart(pid uint32) uint64 {
 	if pid == 0 {
@@ -95,39 +91,6 @@ func processStart(pid uint32) uint64 {
 	}
 	value, _ := strconv.ParseUint(fields[19], 10, 64)
 	return value
-}
-
-func SetBlocked(id Identity, enable bool) bool {
-	if id.PID == 0 || id.Started == 0 || (enable && processStart(id.PID) != id.Started) {
-		return false
-	}
-	journal.Lock()
-	if !enable {
-		delete(blocked, id)
-		journal.Unlock()
-		return true
-	}
-	known := false
-	for k := range meters {
-		if k.Identity == id {
-			known = true
-			break
-		}
-	}
-	if !known {
-		journal.Unlock()
-		return false
-	}
-	blocked[id] = true
-	var closing []*stream
-	for socket := range open[id] {
-		closing = append(closing, socket)
-	}
-	journal.Unlock()
-	for _, socket := range closing {
-		_ = socket.close()
-	}
-	return true
 }
 
 func SetJournal(enabled bool) {
@@ -184,7 +147,7 @@ func owner(m *adapter.InboundContext, index int, target string) Owner {
 	if strings.HasPrefix(target, "server-") {
 		target = "server"
 	}
-	key := Owner{Network: m.Network, Route: target, Service: services[index]}
+	key := Owner{Network: m.Network, Route: target, Service: m.NextService}
 	if info := m.ProcessInfo; info != nil {
 		key.PID = info.ProcessID
 		key.Started = processStart(key.PID)
@@ -200,24 +163,20 @@ func owner(m *adapter.InboundContext, index int, target string) Owner {
 	return key
 }
 
-func recordLocked(m *adapter.InboundContext, index int, key Owner, bytes *counters) {
+func recordLocked(m *adapter.InboundContext, index int, key Owner, bytes *counters, filter *manualFilter) {
 	if !journal.enabled {
 		return
 	}
-	domain := strings.TrimSuffix(strings.ToLower(m.Domain), ".")
-	if len(domain) > 253 || strings.Trim(domain, "abcdefghijklmnopqrstuvwxyz0123456789-_.") != "" {
-		domain = ""
-	}
-	if _, err := netip.ParseAddr(domain); err == nil {
-		domain = ""
-	}
-	var address string
-	if m.Destination.Addr.IsValid() {
-		address = m.Destination.Addr.String()
-	}
+	domain, address := destination(m)
 	journal.sequence++
 	row := Decision{Usage: Usage{Owner: key}, ID: journal.sequence, Time: time.Now().Unix(), Domain: domain,
-		Address: address, Port: m.Destination.Port, Index: index}
+		Address: address, Port: m.Destination.Port, Index: index, Revision: m.NextRevision}
+	if m.ProcessInfo != nil {
+		row.Path = m.ProcessInfo.ProcessPath
+	}
+	if filter != nil {
+		row.Reason, row.Until, row.Scoped = filter.Kind, filter.Until, filter.Process != ""
+	}
 	journal.entries[journal.next] = record{row, bytes}
 	journal.next = (journal.next + 1) % len(journal.entries)
 	journal.length = min(journal.length+1, len(journal.entries))
@@ -230,29 +189,27 @@ func recordLocked(m *adapter.InboundContext, index int, key Owner, bytes *counte
 func Route(m *adapter.InboundContext, index int, target string) {
 	journal.Lock()
 	defer journal.Unlock()
-	recordLocked(m, index, owner(m, index, target), nil)
+	recordLocked(m, index, owner(m, index, target), nil, nil)
 }
 
 // Counters wrap the inbound connection after sniffed bytes have been put back.
 // Reads are uploads from the app. Writes are downloads to the app.
 func Track(m *adapter.InboundContext, index int, target string, closeConn func() error) ([]*atomic.Int64, []*atomic.Int64, N.CloseHandlerFunc) {
 	key := owner(m, index, target)
+	connection := newStream(m, key, closeConn)
+	connection.target = target
+	connection.sealed = seal(m)
 	journal.Lock()
 	defer journal.Unlock()
-	id := key.Identity
-	if blocked[id] {
+	if filter := matchLocked(key, connection, time.Now().Unix()); filter != nil {
 		key.Route = "block"
-		recordLocked(m, -1, key, nil)
+		recordLocked(m, -1, key, nil, filter)
 		return nil, nil, nil
 	}
-	var connection *stream
-	if id.Started != 0 {
-		connection = &stream{closeConn}
-		if open[id] == nil {
-			open[id] = make(map[*stream]struct{})
-		}
-		open[id][connection] = struct{}{}
+	if g := Current(); g.Revision != m.NextRevision && g.changed(connection) {
+		return nil, nil, nil
 	}
+	open[connection] = struct{}{}
 	bucket := key
 	if len(meters) >= 1024 && meters[bucket] == nil {
 		// Bound memory even on machines that constantly spawn new processes.
@@ -268,19 +225,14 @@ func Track(m *adapter.InboundContext, index int, target string, closeConn func()
 	var flow *counters
 	if journal.enabled {
 		flow = &counters{active: 1}
-		recordLocked(m, index, key, flow)
+		recordLocked(m, index, key, flow, nil)
 		upload = append(upload, &flow.up)
 		download = append(download, &flow.down)
 	}
 	return upload, download, N.OnceClose(func(error) {
 		journal.Lock()
 		group.active--
-		if connection != nil {
-			delete(open[id], connection)
-			if len(open[id]) == 0 {
-				delete(open, id)
-			}
-		}
+		delete(open, connection)
 		if flow != nil {
 			flow.active = 0
 		}
@@ -314,9 +266,10 @@ func Traffic(reset bool) []Usage {
 	if reset {
 		clearHistoryLocked()
 	}
+	now := time.Now().Unix()
 	rows := make([]Usage, 0, len(meters))
 	for key, b := range meters {
-		row := Usage{Owner: key, Blocked: blocked[key.Identity], Active: b.active}
+		row := Usage{Owner: key, Blocked: matchLocked(key, nil, now) != nil, Active: b.active}
 		if reset {
 			// Live connections hold pointers to these atomics. Reset in place
 			// so subsequent reads and writes stay attached to the same meter.

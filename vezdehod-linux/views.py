@@ -1,3 +1,4 @@
+import copy
 import json
 import ipaddress
 import subprocess
@@ -311,11 +312,21 @@ class RulesView:
         if self.policy[key] == value:
             return
         self.policy[key] = value
-        self.save()
+        self.window.persist()
+        self.render()
 
     def save(self):
         self.form.set_reveal_child(False)
-        self.window.persist()
+        w = self.window
+        active = (w.active_prefs or {}).get('policy', {}) if w.session else {}
+        if w.session and w.session.router and active.get('enabled') and self.policy['enabled']:
+            draft = self.items.copy()
+            self.items[:] = copy.deepcopy(active['items'])
+            if draft != self.items:
+                w.apply_items(draft)
+                return
+        else:
+            w.persist()
         self.render()
 
     def panel(self, *rows, form=None):
@@ -330,17 +341,26 @@ class RulesView:
         form = self.form if form is None else form
         return button(tr('Закрыть'), lambda: form.set_reveal_child(False), 'window-close-symbolic')
 
-    def edit(self, index=None, items=None, form=None):
+    def edit(self, index=None, items=None, form=None, new_group=False):
         nested = items is not None
         items = items if nested else self.items
         r = items[index] if index is not None else dict(kind='suffix' if nested else 'process', value='', target='vpn', on=True)
-        kinds = routes.DESTINATIONS if nested else ('process', 'any')
-        kinds_labels = {**routes.KINDS, 'any': routes.ANY_APP}
+        if new_group:
+            r['kind'] = 'group'
+        grouped = r['kind'] == 'group'
+        owner = next((child for rule in self.items for child in rule.get('items', [])
+                      if nested and child.get('items') is items), None)
+        kinds = ('group',) if grouped else routes.DESTINATIONS if nested else ('process', 'any')
+        kinds_labels = {**routes.KINDS, 'any': routes.ANY_APP, 'group': 'Группа'}
         kind = dropdown([tr(kinds_labels[k]) for k in kinds], kinds.index(r['kind']))
         targets = {**routes.TARGETS, 'mixed': routes.MIXED}
         normal = list(routes.TARGETS)
         target = dropdown([tr(targets[k]) for k in (normal if nested else targets)],
                           list(targets).index(r['target']))
+        icons = ['folder-symbolic', 'vz-globe-symbolic', 'vz-shield-symbolic', 'vz-screen-symbolic', 'vz-layers-symbolic']
+        if grouped:
+            icon = dropdown([tr('Группа'), tr('Сайты'), tr('Защита'), tr('Приложение'), tr('Наборы')],
+                            icons.index(r['icon']) if r.get('icon') in icons else 0)
         endpoints = {None: tr('Текущий сервер')}
         for sub in self.window.subs:
             endpoints.update((n['id'], n['name']) for n in sub['nodes'])
@@ -353,18 +373,28 @@ class RulesView:
         alias = Gtk.Entry(text='; '.join(r.get('aliases', [])), placeholder_text=tr('Имя или путь; второе имя'), hexpand=True)
         aliases_row = line(tr('Псевдонимы процесса'), None, alias, 'vz-screen-symbolic')
         def update_server(*_):
-            pick_server.set_visible(len(endpoints) > 1 and kinds[kind.get_selected()] != 'any' and target.get_selected() == 0)
+            pick_server.set_visible(not owner and len(endpoints) > 1 and kinds[kind.get_selected()] != 'any' and target.get_selected() == 0)
             aliases_row.set_visible(kinds[kind.get_selected()] == 'process')
         kind.connect('notify::selected', update_server)
         target.connect('notify::selected', update_server)
         update_server()
         entry = Gtk.Entry(text=r.get('value', ''), hexpand=True, placeholder_text=tr('Домен или IP' if nested else 'Имя или путь приложения'))
+        if grouped:
+            entry.set_placeholder_text(tr('Название группы'))
+        if owner:
+            target.set_visible(False)
         warning = label('', 'warning', True)
         def commit(*_):
             scope = kinds[kind.get_selected()]
             try:
-                rule = (routes.any_application(r.get('items', []), r['on']) if scope == 'any' else
-                        routes.item(scope, entry.get_text(), list(targets)[target.get_selected()], r['on']))
+                if grouped:
+                    rule = routes.named_group(entry.get_text(), normal[target.get_selected()], ids[server.get_selected()],
+                                              icons[icon.get_selected()])
+                    rule.update(items=r.get('items', []), on=r['on'])
+                elif scope == 'any':
+                    rule = routes.any_application(r.get('items', []), r['on'])
+                else:
+                    rule = routes.item(scope, entry.get_text(), list(targets)[target.get_selected()], r['on'])
                 if scope == 'process':
                     names = {routes.item('process', name, 'vpn')['value'] for name in alias.get_text().split(';') if name.strip()}
                     names.discard(rule['value'])
@@ -380,9 +410,18 @@ class RulesView:
             # Keep dormant conditions when switching to a whole-application route.
             if scope == 'process' and 'items' in r:
                 rule.update(default=r.get('default', 'direct'), items=r['items'])
-            if rule['target'] == 'vpn' and (ident := ids[server.get_selected()]):
+                if r.get('default_server'):
+                    rule['default_server'] = r['default_server']
+            if scope == 'process' and rule['target'] == 'mixed' and 'items' not in r and index is not None:
+                rule['default'] = r['target']
+                rule.pop('default_server', None)
+                if r.get('server'):
+                    rule['default_server'] = r['server']
+            if owner:
+                rule['target'] = owner['target']
+            elif rule['target'] == 'vpn' and (ident := ids[server.get_selected()]):
                 rule['server'] = ident
-            if rule['target'] == 'mixed':
+            if rule['target'] == 'mixed' or grouped:
                 self.expanded.add(id(rule['items']))
             if index is None:
                 if nested:
@@ -396,7 +435,7 @@ class RulesView:
             self.save()
         entry.connect('activate', commit)
         first, second = box(), box()
-        for widget in (kind, entry, target, self.cancel(form)):
+        for widget in (icon if grouped else kind, entry, target, self.cancel(form)):
             first.append(widget)
         if not nested:
             process = process_picker()
@@ -444,7 +483,7 @@ class RulesView:
                 apps, domains = routes.PRESETS[name]
                 result = []
                 known = {(r['kind'], r['value']) for row in self.items
-                         for r in (row['items'] if row['kind'] == 'any' else (row,))}
+                         for _, r in (routes.leaves(row['items'], disabled=True) if row['kind'] == 'any' else [((), row)])}
                 for kind, values in [('process', apps), ('suffix', domains)]:
                     for value in values.split():
                         if (kind, value) not in known:
@@ -472,8 +511,13 @@ class RulesView:
                     if category:
                         answer.set_text(tr('Заблокировано фильтром: {}', tr(routes.FILTERS[category])))
                         return
-                i = routes.preview(self.items, address, name)
-                route = routes.matched_target(self.items[i], address) if i is not None else self.policy['default']
+                    match = self.window.manual.preview(name, address)
+                    if match:
+                        answer.set_text(tr('Заблокировано фильтром: {}', match))
+                        return
+                path, match = routes.lookup(self.items, address, name)
+                i = path[0] if path else None
+                route = match['target'] if match else self.policy['default']
             except ValueError as exc:
                 answer.set_text(str(exc))
                 return
@@ -484,7 +528,12 @@ class RulesView:
                 text = tr('Остальной трафик  →  ') + tr(routes.TARGETS[route])
             else:
                 r = self.items[i]
-                text = f"№ {i + 1}   {self.rule_name(r)}  →  {tr(routes.TARGETS[route])}"
+                group = ' · ' + r['items'][path[1]]['value'] if len(path) == 3 else ''
+                target = tr(routes.TARGETS[route])
+                if match.get('server') and route == 'vpn':
+                    target += ' · ' + next((n['name'] for sub in self.window.subs for n in sub['nodes']
+                                           if n['id'] == match['server']), tr('Сервер недоступен'))
+                text = f"№ {i + 1}   {self.rule_name(r)}{group}  →  {target}"
             answer.set_text(text if self.policy['enabled'] else tr('Правила выключены. При включении: ') + text)
         for w in (host, proc, button(tr('Проверить'), check, style='blue'), self.cancel()):
             row.append(w)
@@ -513,7 +562,36 @@ class RulesView:
         row.append(self.cancel(form))
         self.panel(row, form=form)
 
-    def rule_menu(self, i, nested=None, form=None):
+    def transfer(self, source, index, root, form):
+        options = [(None, tr('Без группы'))] + [(g, g['value'] + ' · ' + tr(routes.TARGETS[g['target']]))
+                                               for g in root if g['kind'] == 'group']
+        options = [(g, name) for g, name in options if (g['items'] if g else root) is not source]
+        pick = dropdown([name for _, name in options])
+        pick.set_hexpand(True)
+        warning = label('', 'warning', True)
+        def move():
+            group = options[pick.get_selected()][0]
+            dest = group['items'] if group else root
+            rule = source[index]
+            if any((r['kind'], r['value']) == (rule['kind'], rule['value']) for r in dest):
+                warning.set_text(tr('Такое условие уже есть'))
+                return
+            old = next((g for g in root if g.get('items') is source), rule)
+            target = group or old
+            rule['target'] = target['target']
+            rule.pop('server', None)
+            if not group and target.get('server'):
+                rule['server'] = target['server']
+            dest.append(source.pop(index))
+            self.expanded.add(id(dest))
+            self.full.add(id(dest))
+            self.save()
+        row = box()
+        for control in (pick, button(tr('Перенести'), move, style='blue'), self.cancel(form)):
+            row.append(control)
+        self.panel(row, warning, form=form)
+
+    def rule_menu(self, i, nested=None, form=None, root=None):
         popover = Gtk.Popover()
         items = box(True, 2)
         size = len(self.items if nested is None else nested)
@@ -524,15 +602,20 @@ class RulesView:
             b = button(title, lambda f=action: (popover.popdown(), f()), style='mini')
             b.set_sensitive(enabled)
             items.append(b)
+        if root is not None and nested[i]['kind'] != 'group' and any(r['kind'] == 'group' for r in root):
+            items.append(button(tr('Перенести…'), lambda: (popover.popdown(), self.transfer(nested, i, root, form)), style='mini'))
         popover.set_child(items)
         menu = Gtk.MenuButton(icon_name='view-more-symbolic', popover=popover, valign=Gtk.Align.CENTER)
         menu.set_tooltip_text(tr('Действия с правилом'))
         return clickable(menu)
 
-    def mixed_panel(self, rule, query):
+    def mixed_panel(self, rule, query, path, root=None):
         children = rule['items']
         key = id(children)
-        matches = [i for i, item in enumerate(children) if query and query in item['value'].casefold()]
+        if root is None:
+            root = children
+        matches = [i for i, item in enumerate(children) if query and
+                   (query in item['value'].casefold() or any(query in sub['value'].casefold() for sub in item.get('items', [])))]
         reveal = Gtk.Revealer(reveal_child=key in self.expanded or bool(matches))
         block = box(True, 0, 'rule-children')
         reveal.set_child(block)
@@ -547,14 +630,51 @@ class RulesView:
         for i in matches or range(min(limit, len(children))):
             child = children[i]
             row = box(spacing=8, style='rule-child')
-            row.append(label(str(i + 1), 'number'))
-            row.append(rule_icon(child))
-            row.append(label(child['value'], 'heading', True))
-            row.append(label(tr(routes.KINDS[child['kind']]), 'muted'))
-            row.append(self.route_badge(child['target'], lambda n=i: self.edit(n, children, form), child.get('server')))
-            row.append(switch(child['on'], lambda v, r=child: (r.update(on=v), self.window.persist())))
-            row.append(self.rule_menu(i, children, form))
+            self.rule_rows[(*path, i)] = row
+            grip = label('⠿  ' + str(i + 1), 'number')
+            grip.set_cursor_from_name('grab')
+            drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+            drag.connect('prepare', lambda *_, n=i: Gdk.ContentProvider.new_for_value(f'{key}:{n}'))
+            grip.add_controller(drag)
+            drop = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
+            def reorder(widget, data, x, y, n=i):
+                parent, _, src = data.partition(':')
+                if parent != str(key) or not src.isdecimal() or not 0 <= int(src) < len(children):
+                    return False
+                self.move(int(src), n - int(src), children)
+                return True
+            drop.connect('drop', reorder)
+            row.add_controller(drop)
+            row.append(grip)
+            nested = None
+            if child['kind'] == 'group':
+                nested = self.mixed_panel(child, query, (*path, i), root)
+                face = box(spacing=8)
+                arrow = Gtk.Image(icon_name='pan-down-symbolic' if nested.get_reveal_child() else 'pan-end-symbolic')
+                face.append(arrow)
+                face.append(Gtk.Image(icon_name=child['icon'], pixel_size=17))
+                face.append(label(child['value'], 'heading', True))
+                face.append(label(str(len(child['items'])), 'rule-count'))
+                def toggle(view=nested, indicator=arrow, group=child):
+                    opened = not view.get_reveal_child()
+                    view.set_reveal_child(opened)
+                    (self.expanded.add if opened else self.expanded.discard)(id(group['items']))
+                    indicator.set_from_icon_name('pan-down-symbolic' if opened else 'pan-end-symbolic')
+                choose = button('', toggle, style='choose')
+                choose.set_child(face)
+                choose.set_hexpand(True)
+                row.append(choose)
+            else:
+                row.append(rule_icon(child))
+                row.append(label(child['value'], 'heading', True))
+                row.append(label(tr(routes.KINDS[child['kind']]), 'muted'))
+            if rule['kind'] != 'group':
+                row.append(self.route_badge(child['target'], lambda n=i: self.edit(n, children, form), child.get('server')))
+            row.append(switch(child['on'], lambda v, r=child: (r.update(on=v), self.save())))
+            row.append(self.rule_menu(i, children, form, root))
             block.append(row)
+            if nested is not None:
+                block.append(nested)
         if len(children) > 3 and not matches:
             def show_more():
                 (self.full.discard if key in self.full else self.full.add)(key)
@@ -565,16 +685,35 @@ class RulesView:
             more.set_halign(Gtk.Align.START)
             block.append(more)
         toolbar = box(spacing=8, style='rule-fallback')
-        if rule['kind'] == 'any':
+        if rule['kind'] == 'group':
+            toolbar.append(label(tr('Маршрут группы'), 'muted', True))
+        elif rule['kind'] == 'any':
             toolbar.append(label(tr('Если не совпало — дальше по списку'), 'muted', True))
         else:
             toolbar.append(label(tr('Остальное в приложении'), 'rule-group-title', True))
 
             def fallback(i):
                 rule['default'] = list(routes.TARGETS)[i]
-                self.window.persist()
+                rule.pop('default_server', None)
+                self.save()
 
             toolbar.append(dropdown(map(tr, routes.TARGETS.values()), list(routes.TARGETS).index(rule['default']), fallback))
+            if rule['default'] == 'vpn':
+                nodes = {None: tr('Текущий сервер')}
+                for sub in self.window.subs:
+                    nodes.update((n['id'], n['name'][:20]) for n in sub['nodes'])
+                pinned = rule.get('default_server')
+                if pinned not in nodes:
+                    nodes[pinned] = tr('Сервер недоступен')
+                if len(nodes) > 1:
+                    def pin(i):
+                        rule.pop('default_server', None)
+                        if i:
+                            rule['default_server'] = list(nodes)[i]
+                        self.save()
+                    toolbar.append(dropdown(nodes.values(), list(nodes).index(pinned), pin))
+        if rule['kind'] != 'group':
+            toolbar.append(button(tr('＋ Группа'), lambda: self.edit(items=children, form=form, new_group=True), style='mini'))
         toolbar.append(button(tr('＋ Условие'), lambda: self.edit(items=children, form=form), style='mini'))
         block.append(toolbar)
         return reveal
@@ -615,11 +754,37 @@ class RulesView:
             w.set_tooltip_text(title)
         return w
 
+    def reveal_rule(self, index, path=()):
+        self.window.stack.set_visible_child_name('rules')
+        self.search.set_text('')
+        active = (self.window.active_prefs or {}).get('policy', {}).get('items', [])
+        if index >= len(active) or index >= len(self.items) or self.items[index] != active[index]:
+            self.window.note.set_text(tr('Список правил изменился после подключения.'))
+            return
+        if self.items[index]['target'] == 'mixed':
+            rule = self.items[index]
+            self.expanded.add(id(rule['items']))
+            for i in path:
+                self.full.add(id(rule['items']))
+                self.expanded.add(id(rule['items']))
+                rule = rule['items'][i]
+        self.render()
+        def locate(*_):
+            row = self.rule_rows.get((index, *path) if path else index)
+            if row and row.get_mapped():
+                self.listing.get_vadjustment().set_value(row.compute_bounds(self.content)[1].get_y())
+                row.add_css_class('search-match')
+                GLib.timeout_add(1800, lambda: row.remove_css_class('search-match'))
+            return False
+        self.listing.add_tick_callback(locate)
+
     def render(self):
         keys = {id(r['items']) for r in self.items if r['target'] == 'mixed'}
+        keys.update(id(g['items']) for r in self.items for g in r.get('items', []) if g['kind'] == 'group')
         self.expanded.intersection_update(keys)
         self.full.intersection_update(keys)
         content = self.content
+        self.rule_rows = {}
         seen = set()
         query = self.search.get_text().strip().casefold()
         while (child := content.get_first_child()) is not None:
@@ -631,9 +796,11 @@ class RulesView:
                 seen.add(key)
             name = self.rule_name(r)
             if query not in ' '.join((name, key[1], tr(routes.TARGETS.get(r['target'], 'Смешанный')), *r.get('aliases', []),
-                                      *(item.get('value', '') for item in r.get('items', [])))).casefold():
+                                      *(item.get('value', '') for item in r.get('items', [])),
+                                      *(sub['value'] for child in r.get('items', []) for sub in child.get('items', [])))).casefold():
                 continue
             row = box(spacing=8, style='rule')
+            self.rule_rows[i] = row
             grip = label('⠿  ' + str(i + 1).zfill(2), 'number')
             grip.set_size_request(40, -1)
             self.columns['ordinal'].add_widget(grip)
@@ -646,7 +813,7 @@ class RulesView:
             drop.connect('drop', lambda w, src, x, y, n=i: self.drop(src, n))
             row.add_controller(drop)
             row.append(grip)
-            reveal = self.mixed_panel(r, query) if r['target'] == 'mixed' else None
+            reveal = self.mixed_panel(r, query, (i,)) if r['target'] == 'mixed' else None
             arrow = Gtk.Image()
             arrow.set_pixel_size(14)
             arrow.set_size_request(14, -1)
@@ -672,7 +839,7 @@ class RulesView:
             subject.set_ellipsize(Pango.EllipsizeMode.END)
             subject.set_max_width_chars(34)
             fields.append(subject)
-            summary = self.condition_count(len(r['items'])) if reveal is not None else tr('Целиком')
+            summary = self.condition_count(sum(1 for _ in routes.leaves(r['items'], disabled=True))) if reveal is not None else tr('Целиком')
             count = label(summary, 'rule-count' if reveal is not None else 'muted')
             count.set_valign(Gtk.Align.CENTER)
             fields.append(count)
@@ -688,7 +855,7 @@ class RulesView:
             self.columns['route'].add_widget(target)
             target.append(self.route_badge(r['target'], lambda n=i: self.edit(n), r.get('server')))
             row.append(target)
-            enabled = switch(r['on'], lambda v, rule=r: (rule.update(on=v), self.window.persist()))
+            enabled = switch(r['on'], lambda v, rule=r: (rule.update(on=v), self.save()))
             menu = self.rule_menu(i)
             self.columns['enabled'].add_widget(enabled)
             self.columns['menu'].add_widget(menu)
@@ -728,7 +895,15 @@ def protection_panel(window):
     settings = policy.get('protection', {})
     library = routes.configured_filters(settings)
     exceptions = set(settings.get('except', []))
-    panel = box(True, 14)
+    panel = box(True, 12)
+    nav = box(spacing=4, style='filters')
+    panel.append(nav)
+    overview = box(True, 12)
+    book = box(True, 12)
+    imports = box(True, 12)
+    personal = window.manual.panel()
+    for child in (overview, personal, book, imports):
+        panel.append(child)
     head = box(style='settings-strip')
     head.append(Gtk.Image(icon_name='vz-shield-symbolic', pixel_size=20))
     head.append(label(tr('Реклама и трекеры'), 'caption'))
@@ -749,10 +924,10 @@ def protection_panel(window):
     master = switch(settings.get('enabled', False), lambda value: change('enabled', value))
     master.set_tooltip_text(tr('Реклама и трекеры'))
     head.append(master)
-    panel.append(head)
-    left, right = settings_columns(panel)
+    overview.append(head)
+    left, window.filter_log_slot = settings_columns(overview)
     categories = settings_group(left, tr('Категории'), 'layers')
-    body = settings_group(right, tr('Библиотека фильтров'), 'search')
+    body = settings_group(book, tr('Библиотека фильтров'), 'search')
     body.set_vexpand(True)
     descriptions = {'ads': ('layers', 'DoubleClick, AdFox, Taboola'),
                     'analytics': ('pulse', 'Google Analytics, Яндекс Метрика, Hotjar'),
@@ -770,8 +945,7 @@ def protection_panel(window):
     search = Gtk.SearchEntry(hexpand=True, placeholder_text=tr('Поиск по библиотеке доменов'))
     search.add_css_class('library-search')
     body.append(search)
-    only_exceptions = Gtk.ToggleButton(label=tr('Исключения'), valign=Gtk.Align.CENTER)
-    toolbar.append(clickable(only_exceptions))
+    only_exceptions = Gtk.ToggleButton(label=tr('Исключения'))
     pages = label('', 'muted')
     toolbar.append(pages)
     back = button(tr('Назад'), lambda: show(page - 1), 'go-previous-symbolic')
@@ -819,7 +993,7 @@ def protection_panel(window):
     show()
     search.connect('search-changed', lambda *_: show())
     only_exceptions.connect('toggled', lambda *_: show())
-    sources = settings_group(panel, tr('Пользовательские списки'), 'layers',
+    sources = settings_group(imports, tr('Пользовательские списки'), 'layers',
                              button(tr('Импортировать'), lambda: import_source()))
     files = box(True, 0)
     feed = Gtk.Entry(placeholder_text='https://example.org/hosts.txt', hexpand=True)
@@ -911,6 +1085,35 @@ def protection_panel(window):
         dialog.open(window, None, loaded)
 
     list_sources()
+    def add_exception(host):
+        if host not in exceptions:
+            toggle(host)
+        window.note.set_text(tr('Исключение сохранено. Переподключи VPN для применения.'))
+    window.exclude_domain = add_exception
+    sections = [(tr('Обзор'), overview), (tr('Мои блокировки'), personal),
+                (tr('Исключения'), book), (tr('Библиотека'), book), (tr('Источники'), imports)]
+    def select(tab, child):
+        if not tab.get_active():
+            return
+        for section in (overview, personal, book, imports):
+            section.set_visible(section is child)
+        if child is book:
+            search.set_text('')
+            body.get_first_child().get_first_child().get_next_sibling().set_text(
+                tr('Исключения') if tab is only_exceptions else tr('Библиотека фильтров'))
+            show()
+    first = None
+    for n, (title, child) in enumerate(sections):
+        tab = only_exceptions if n == 2 else Gtk.ToggleButton(label=title)
+        if first:
+            tab.set_group(first)
+        else:
+            first = tab
+        if n == 1:
+            window.manual_tab = tab
+        tab.connect('toggled', select, child)
+        nav.append(clickable(tab))
+    first.set_active(True)
     return panel
 
 
@@ -1007,6 +1210,8 @@ def settings_page(window):
 
         tab.connect('toggled', open_section)
         section_tabs.append(clickable(tab))
+
+    window.filters_tab = tabs['filters']
 
     def section(title, icon, name, action=None, container=None):
         return settings_group(pages[name] if container is None else container, title, icon, action)
@@ -1161,7 +1366,7 @@ def settings_page(window):
                  'dns': tr('DNS браузера может обходить перехват. Изменения — при переподключении.'),
                  'security': tr('Сетевые изменения применятся при переподключении.'),
                  'servers': tr('Резервный сервер проверяется перед переключением.'),
-                 'filters': tr('Для всех приложений в TUN, включая прямой маршрут. Изменения — при переподключении.'),
+                 'filters': tr('TUN: ручные блокировки действуют сразу, библиотека и исключения — после переподключения.'),
                  'diagnostics': tr('IP и ссылки не попадают в отчёт.'),
                  'appearance': tr('Тема и язык меняются без перезапуска VPN.')}
         note.set_text(hints[key])
@@ -1236,7 +1441,7 @@ def settings_page(window):
             setters['mode'](saved('mode'))
         apply.set_sensitive(bool(dirty) and not window.busy)
         rule_count.set_text(tr('Правил: {} · Условий: {}', len(policy['items']),
-                               sum(len(r.get('items', [])) for r in policy['items'] if r['target'] == 'mixed')))
+                               sum(1 for r in policy['items'] if r['target'] == 'mixed' for _ in routes.leaves(r['items'], disabled=True))))
     window.sync_connection = sync_connection
     restore()
 
@@ -1436,7 +1641,8 @@ def settings_page(window):
     safety_tools.append(label(tr('Снять дополнительные правила Linux можно только после отключения TUN.'), 'setting-detail', True))
     pages['filters'].append(protection_panel(window))
     window.filter_status = label('', 'setting-detail', True)
-    filter_log = section(tr('Статистика за сеанс'), 'pulse', 'filters', window.filter_status)
+    filter_log = settings_group(window.filter_log_slot, tr('Статистика за сеанс'), 'pulse')
+    filter_log.append(window.filter_status)
     option(filter_log, 'filter_events', tr('Журнал фильтра'), None, 'vz-pulse-symbolic',
            tr('Добавляет в диагностику число блокировок без имён сайтов и IP.'))
     window.filter_detail_switch = switch(prefs.get('filter_details', False), window.filter_logging)
@@ -1487,7 +1693,7 @@ def settings_page(window):
     controls.append(label('', expand=True))
     controls.append(button(tr('Копировать отчёт без IP и ссылок'), copy_report, style='rule-link'))
     tools.append(controls)
-    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next10   ·   Xray 26.11.9   ·   sing-box 1.12.25',
+    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next13   ·   Xray 26.11.9   ·   sing-box 1.12.25',
                                      'versions', True))
     def align_values(container, group):
         for child in container:
@@ -1517,6 +1723,11 @@ def settings_page(window):
         search.set_text('')
         results.set_visible(False)
         tabs[key].set_active(True)
+        if key == 'filters':
+            panel = pages['filters'].get_first_child()
+            nav, overview, personal, book, imports = list(panel)
+            tab = 3 if row.is_ancestor(book) else 4 if row.is_ancestor(imports) else 0
+            list(nav)[tab].set_active(True)
         def locate(*_):
             if row.get_mapped():
                 ok, bounds = row.compute_bounds(pages[key])

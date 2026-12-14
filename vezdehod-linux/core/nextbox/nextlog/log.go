@@ -12,10 +12,12 @@ import (
 const capacity = 64
 
 type config struct {
-	Services map[int]string `json:"services"`
-	Route    []int          `json:"route"`
-	DNS      []int          `json:"dns"`
-	Enabled  bool           `json:"enabled"`
+	Prefix    int            `json:"prefix"`
+	DNSPrefix int            `json:"dns_prefix"`
+	Services  map[int]string `json:"services"`
+	Route     []int          `json:"route"`
+	DNS       []int          `json:"dns"`
+	Enabled   bool           `json:"enabled"`
 }
 
 type Event struct {
@@ -44,7 +46,8 @@ func Configure(value string) error {
 	state.route, state.dns = indices(options.Route), indices(options.DNS)
 	state.enabled = options.Enabled
 	// Configured once, before the router starts accepting connections.
-	services = options.Services
+	Prefix, DNSPrefix = options.Prefix, options.DNSPrefix
+	active.Store(&Generation{Services: options.Services})
 	return nil
 }
 

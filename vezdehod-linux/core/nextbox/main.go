@@ -91,24 +91,36 @@ func checkDNS(ctx context.Context, tag string) int64 {
 }
 
 // Polling the live view must not queue behind a slow DNS health check.
-func monitor(file *os.File) {
+func monitor(ctx context.Context, file *os.File) {
 	defer file.Close()
 	input := bufio.NewScanner(file)
+	input.Buffer(nil, 4<<20)
 	for input.Scan() {
-		reset := input.Text() == "clear-traffic"
-		if !reset && input.Text() != "traffic" {
-			var action string
-			var id nextlog.Identity
-			_, err := fmt.Sscan(input.Text(), &action, &id.PID, &id.Started)
-			if err != nil || (action != "block" && action != "allow") {
-				return
+		command := input.Text()
+		if value, ok := strings.CutPrefix(command, "policy "); ok {
+			if err := updatePolicy(ctx, []byte(value)); err != nil {
+				fmt.Fprintln(file, "error")
+			} else {
+				fmt.Fprintln(file, "ok")
 			}
-			if nextlog.SetBlocked(id, action == "block") {
+			continue
+		}
+		if command == "flush-dns" {
+			service.FromContext[adapter.DNSRouter](ctx).ClearCache()
+			fmt.Fprintln(file, "ok")
+			continue
+		}
+		if value, ok := strings.CutPrefix(command, "manual "); ok {
+			if nextlog.SetManual([]byte(value), false) == nil {
 				fmt.Fprintln(file, "ok")
 			} else {
 				fmt.Fprintln(file, "error")
 			}
 			continue
+		}
+		reset := command == "clear-traffic"
+		if !reset && command != "traffic" {
+			return
 		}
 		data := map[string]any{"time": nextlog.SampleTime(), "usage": nextlog.Traffic(reset), "connections": []nextlog.Decision{}}
 		if !reset {
@@ -146,6 +158,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if strings.HasPrefix(string(data), "manual ") {
+		if err = nextlog.SetManual(data[len("manual "):], true); err != nil {
+			return err
+		}
+		data, err = input.ReadBytes('\n')
+		if err != nil {
+			return err
+		}
+	}
 	options, err := json.UnmarshalExtendedContext[option.Options](ctx, data)
 	if err != nil {
 		return err
@@ -162,7 +183,7 @@ func run() error {
 		return err
 	}
 	if fd, err := strconv.Atoi(os.Getenv("VZ_MONITOR_FD")); err == nil && fd >= 3 {
-		go monitor(os.NewFile(uintptr(fd), "traffic"))
+		go monitor(ctx, os.NewFile(uintptr(fd), "traffic"))
 	}
 	fmt.Println("ready")
 	for {
@@ -218,8 +239,18 @@ func run() error {
 		}
 		stats["hits"] = hits
 		if command == "dns\n" {
-			for _, tag := range []string{"vpn-primary", "vpn-backup", "local-primary", "local-backup"} {
-				stats[tag] = checkDNS(ctx, tag)
+			tags := []string{"vpn-primary", "vpn-backup", "local-primary", "local-backup"}
+			type result struct {
+				tag string
+				ms  int64
+			}
+			replies := make(chan result, len(tags))
+			for _, tag := range tags {
+				go func() { replies <- result{tag, checkDNS(ctx, tag)} }()
+			}
+			for range tags {
+				reply := <-replies
+				stats[reply.tag] = reply.ms
 			}
 		}
 		line, err := json.Marshal(stats)

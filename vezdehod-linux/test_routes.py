@@ -294,3 +294,52 @@ class Routes(unittest.TestCase):
                                      '-x', f'socks5h://127.0.0.1:{port}', '-o', '/dev/null',
                                      '-w', '%{http_code}', f'http://{host}/'], capture_output=True)
             self.assertEqual(result.stdout, status, host)
+
+
+class JournalRouting(unittest.TestCase):
+    row = dict(process='chrome', path='/opt/chrome', domain='chat.example.org', address='192.0.2.3')
+
+    def test_pinned_fallback_and_group(self):
+        import tunnel
+        app = dict(routes.item('process', 'browser', 'vpn'), aliases=['/opt/chrome'], server='old')
+        policy = dict(default='direct', items=[app])
+        group = routes.named_group('Chat', 'vpn', 'new')
+        items, _, _ = routes.plan(policy, self.row, 'domain', self.row['domain'], 'vpn', 'new', group=group)
+        self.assertNotIn('items', app)
+        self.assertEqual(routes.lookup(items, self.row['domain'], self.row['path'])[0], (0, 0, 0))
+        self.assertEqual([t for m, t in tunnel.conditions(items)], ['server-new']*2 + ['server-old']*2)
+        policy['items'] = items
+        items, changes, reorder = routes.plan(policy, self.row, 'domain', self.row['domain'], 'direct')
+        self.assertTrue(changes)
+        self.assertFalse(items[0]['items'][0]['items'])
+        self.assertEqual(routes.lookup(items, self.row['domain'], self.row['path'])[1]['target'], 'direct')
+        items, _, _ = routes.plan(policy, self.row, 'process', 'chrome', 'block')
+        self.assertEqual(items[0]['items'], policy['items'][0]['items'])
+
+    def test_priority_and_disabled_groups(self):
+        import tunnel
+        net = routes.item('ip', '192.0.2.0/24', 'vpn')
+        app = dict(routes.item('process', 'chrome', 'mixed'), items=[routes.item('suffix', 'example.org', 'block')])
+        policy = dict(default='vpn', items=[routes.any_application([net]), app])
+        group = routes.named_group('Chat', 'direct')
+        items, changes, reorder = routes.plan(policy, self.row, 'domain', self.row['domain'], 'direct', group=group)
+        self.assertTrue(reorder)
+        self.assertEqual(len(changes), 3)
+        self.assertEqual(routes.lookup(items, self.row['domain'], 'chrome', self.row['address'])[0], (0, 0, 0))
+        self.assertEqual(routes.matched_target(items[0], 'other.example.org'), 'block')
+        items[0]['items'][0]['on'] = False
+        self.assertEqual(routes.matched_target(items[0], self.row['domain']), 'block')
+        self.assertEqual(next(tunnel.conditions(items))[1], 'block')
+        policy['strict'] = True
+        with self.assertRaises(ValueError):
+            routes.plan(policy, self.row, 'domain', self.row['domain'], 'direct')
+
+    def test_move_between_global_groups_and_restore_mixed(self):
+        leaf = routes.item('domain', self.row['domain'], 'direct')
+        policy = dict(default='direct', items=[routes.any_application([leaf]), routes.any_application()])
+        items, _, _ = routes.plan(policy, self.row, 'domain', self.row['domain'], 'vpn', parent=1)
+        self.assertEqual(items[0]['items'], [])
+        self.assertEqual(routes.lookup(items, self.row['domain'], 'other')[0], (1, 0))
+        policy['items'] = [dict(routes.item('process', 'chrome', 'direct'), default='vpn', default_server='old', items=[leaf])]
+        items, _, _ = routes.plan(policy, self.row, 'process', 'chrome', 'mixed')
+        self.assertEqual(routes.lookup(items, 'other.test', 'chrome')[1], dict(target='vpn', server='old'))

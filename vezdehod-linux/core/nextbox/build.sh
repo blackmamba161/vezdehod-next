@@ -12,9 +12,12 @@ patch -s -d "$src" -p1 < filter-log.patch
 patch -s -d "$src" -p1 < ech.patch
 patch -s -d "$src" -p1 < journal.patch
 patch -s -d "$src" -p1 < traffic.patch
+patch -s -d "$src" -p1 < policy.patch
 install -Dm644 ech/lookup.go "$src/dns/next_ech.go"
 install -Dm644 nextlog/log.go "$src/common/nextlog/log.go"
 install -Dm644 nextlog/traffic.go "$src/common/nextlog/traffic.go"
+install -Dm644 nextlog/manual.go "$src/common/nextlog/manual.go"
+install -Dm644 nextlog/policy.go "$src/common/nextlog/policy.go"
 mkdir -p "$src/cmd/nextbox"
 cp ./*.go "$src/cmd/nextbox/"
 cd "$src"

@@ -123,37 +123,42 @@ def dns_servers(prefs, local):
 
 def conditions(items):
     for rule in items:
-        if not rule['on']:
-            continue
-        kind = rule['kind']
-        target = rule['target']
-        if target == 'vpn' and rule.get('server'):
-            target = 'server-' + rule['server']
-        if kind == 'any':
-            yield from conditions(rule['items'])
-        elif kind == 'process':
-            names, paths = [], []
-            for value in (rule['value'], *rule.get('aliases', [])):
-                if '/' in value:
-                    paths.append(value)
-                else:
-                    names.append(value.removesuffix('.exe'))
-            apps = [{field: values} for field, values in [('process_name', names), ('process_path', paths)] if values]
-            if rule['target'] == 'mixed':
-                for child, target in conditions(rule['items']):
-                    for app in apps:
-                        yield {**app, **child}, target
-                for app in apps:
-                    yield app, rule['default']
+        for match, target, _ in compiled(rule):
+            yield match, target
+
+
+def compiled(rule):
+    if not rule['on']:
+        return
+    apps = [{}]
+    if rule['kind'] == 'process':
+        names, paths = [], []
+        for value in (rule['value'], *rule.get('aliases', [])):
+            if '/' in value:
+                paths.append(value)
             else:
-                for app in apps:
-                    yield app, target
-        else:
-            yield {FIELDS[kind]: [rule['value']]}, target
+                names.append(value.removesuffix('.exe'))
+        apps = [{field: values} for field, values in [('process_name', names), ('process_path', paths)] if values]
+    if rule['target'] == 'mixed':
+        for path, child in routes.leaves(rule['items']):
+            for app in apps:
+                yield {**app, FIELDS[child['kind']]: [child['value']]}, outbound(child), path
+        if rule['kind'] == 'process':
+            for app in apps:
+                yield app, outbound(rule, 'default', 'default_server'), ()
+    elif rule['kind'] == 'process':
+        for app in apps:
+            yield app, outbound(rule), ()
+    else:
+        yield {FIELDS[rule['kind']]: [rule['value']]}, outbound(rule), ()
+
+
+def outbound(rule, field='target', server='server'):
+    return 'server-' + rule[server] if rule[field] == 'vpn' and rule.get(server) else rule[field]
 
 
 def configuration(prefs, interface, port, secret, local=(), extra=None, hit_map=None, filter_rules=None,
-                  native_v6=True):
+                  native_v6=True, details=None):
     policy = prefs.get('policy', {})
     enabled = policy.get('enabled', False)
     strict = policy.get('strict', False)
@@ -188,6 +193,9 @@ def configuration(prefs, interface, port, secret, local=(), extra=None, hit_map=
             rules.append(reject)
             dns_rules.append(reject)
 
+    if filter_rules is not None:
+        filter_rules.update(prefix=len(rules), dns_prefix=len(dns_rules))
+
     def add(match, target):
         if strict and target == 'direct':
             target = 'vpn'
@@ -203,7 +211,9 @@ def configuration(prefs, interface, port, secret, local=(), extra=None, hit_map=
 
     if enabled:
         for index, item in enumerate(policy['items']):
-            for match, target in conditions([item]):
+            for match, target, path in compiled(item):
+                if details is not None:
+                    details[str(len(rules))] = (index, *path)
                 if hit_map is not None:
                     hit_map[str(len(rules))] = index
                 if filter_rules is not None and item['kind'] == 'process' and item['target'] == 'mixed':
@@ -237,7 +247,7 @@ def configuration(prefs, interface, port, secret, local=(), extra=None, hit_map=
 
 
 class Router:
-    def __init__(self, tun_fd, config, filter_rules=None):
+    def __init__(self, tun_fd, config, filter_rules=None, manual=None):
         self.lock = threading.Lock()
         self.channel, child = socket.socketpair()
         self.channel.settimeout(14)
@@ -254,6 +264,8 @@ class Router:
         self.stream = self.channel.makefile('rb')
         self.samples = self.monitor.makefile('rb')
         try:
+            if manual:
+                self.channel.sendall(b'manual ' + json.dumps(manual).encode() + b'\n')
             self.channel.sendall(json.dumps(config).encode() + b'\n')
             if self.stream.readline(128) != b'ready\n':
                 raise Problem(tr('Не удалось запустить маршрутизатор sing-box.'))
@@ -270,9 +282,10 @@ class Router:
             return json.loads(line)
 
     def clear_dns(self):
-        with self.lock:
-            self.channel.sendall(b'flush-dns\n')
-            if self.stream.readline(16) != b'ok\n':
+        # Switching transports must not wait on a DNS diagnostic in report().
+        with self.monitor_lock:
+            self.monitor.sendall(b'flush-dns\n')
+            if self.samples.readline(16) != b'ok\n':
                 raise Problem(tr('Не удалось очистить DNS-кэш.'))
 
     def filter_log(self):
@@ -293,12 +306,23 @@ class Router:
                 raise Problem(tr('Не удалось получить статистику маршрутизатора.'))
             return json.loads(line)
 
-    def block_process(self, pid, started, blocked):
-        action = 'block' if blocked else 'allow'
+    def set_policy(self, request):
+        data = b'policy ' + json.dumps(request, ensure_ascii=False).encode() + b'\n'
+        if len(data) >= 4 * 1024 * 1024:
+            raise Problem(tr('Слишком много правил.'))
         with self.monitor_lock:
-            self.monitor.sendall(f'{action} {pid} {started}\n'.encode())
+            self.monitor.sendall(data)
             if self.samples.readline(16) != b'ok\n':
-                raise Problem(tr('Процесс завершился или его PID изменился.'))
+                raise Problem(tr('Маршрутизатор отклонил изменения.'))
+
+    def set_manual(self, filters):
+        data = b'manual ' + json.dumps(filters, ensure_ascii=False).encode() + b'\n'
+        if len(data) >= 4 * 1024 * 1024:
+            raise Problem(tr('Слишком много фильтров.'))
+        with self.monitor_lock:
+            self.monitor.sendall(data)
+            if self.samples.readline(16) != b'ok\n':
+                raise Problem(tr('Не удалось изменить блокировку.'))
 
     def set_retention(self, seconds):
         with self.lock:

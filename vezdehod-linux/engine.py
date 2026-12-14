@@ -409,6 +409,8 @@ class Session:
         self.proc = start_xray(profile)
         deadline = time.monotonic() + 6
         while True:
+            if cancel and cancel.is_set():
+                raise Problem(tr('Проверка остановлена'))
             if self.proc.poll() is not None:
                 raise Problem(tr('Xray не запустился. Проверь профиль и занятость порта.'))
             try:
@@ -428,11 +430,14 @@ class Session:
         if tun and not self.router:
             self.hit_map = {}
             filter_rules = {'route': [], 'dns': [], 'enabled': prefs.get('filter_details', False)}
+            details = {}
             config_box = tunnel.configuration({**prefs, 'mtu': mtu}, self.interface, relay, token,
                                               tunnel.system_dns(self.interface), extra=self.extra_relays,
-                                              hit_map=self.hit_map, filter_rules=filter_rules,
+                                              hit_map=self.hit_map, filter_rules=filter_rules, details=details,
                                               native_v6=prefs.get('ipv6', 'auto') != 'auto' or tunnel.native_ipv6())
-            self.router = tunnel.Router(self.tun_fd, config_box, filter_rules)
+            self.revision = 0
+            self.route_history = {0: (self.hit_map, details, copy.deepcopy(policy.get('items', [])))}
+            self.router = tunnel.Router(self.tun_fd, config_box, filter_rules, prefs.get('manual_filters'))
             self.stats = self.router.report()
         if configure:
             capture6 = policy.get('strict') or prefs.get('ipv6') in ('vpn', 'block')
@@ -467,13 +472,15 @@ class Session:
             self.next_check = time.monotonic() + self.interval
         return delay
 
-    def start_rule_servers(self, targets, prefs):
+    def start_rule_servers(self, targets, prefs, verify=False):
         nodes = prefs.get('rule_nodes', {})
         if len(targets) > 4:
             raise Problem(tr('Одновременно в правилах можно использовать до четырёх отдельных серверов.'))
         for tag in sorted(targets):
             node = nodes.get(tag.removeprefix('server-'))
             if not node:
+                if verify:
+                    raise Problem(tr('Сервер недоступен'))
                 continue  # The router rejects this rule; it must not try the default route.
             proc = self.extra_procs.get(tag)
             if proc is not None and proc.poll() is None:
@@ -488,10 +495,57 @@ class Session:
             while probe_port == relay:
                 probe_port = open_port()
             try:
-                profile = provider_runtime(node, prefs, self.interface, probe_port, secrets.token_hex(16), relay, token)
-                self.extra_procs[tag] = start_xray(profile)
+                password = secrets.token_hex(16)
+                profile = provider_runtime(node, prefs, self.interface, probe_port, password, relay, token)
+                proc = self.extra_procs[tag] = start_xray(profile)
+                if verify:
+                    deadline = time.monotonic() + 6
+                    while proc.poll() is None and time.monotonic() < deadline:
+                        try:
+                            with socket.create_connection(('127.0.0.1', relay), timeout=.2):
+                                break
+                        except OSError:
+                            time.sleep(.03)
+                    else:
+                        raise Problem(tr('Сервер недоступен'))
+                    measure(probe_port, password)
             except (Problem, OSError, subprocess.SubprocessError):
-                self.extra_procs.pop(tag, None)
+                stop_xray(self.extra_procs.pop(tag, None))
+                if verify:
+                    raise
+
+    def apply_routes(self, prefs):
+        # Called on the lifecycle worker, with the connected settings, not pending DNS/guard edits.
+        policy = prefs['policy']
+        targets = {tag for _, tag in tunnel.conditions(policy['items']) if tag.startswith('server-')}
+        previous = set(self.extra_relays)
+        revision = self.revision + 1
+        try:
+            self.start_rule_servers(targets, prefs, verify=True)
+            extra = {t: self.extra_relays[t] for t in targets}
+            filters = {'route': [], 'dns': []}
+            hits, details = {}, {}
+            config = tunnel.configuration(prefs, self.interface, *self.relay, extra=extra,
+                                          hit_map=hits, filter_rules=filters, details=details)
+            self.route_history[revision] = (hits, details, copy.deepcopy(policy['items']))
+            self.router.set_policy(dict(revision=revision, services=filters.get('services', {}),
+                                        rules=config['route']['rules'][filters['prefix']:],
+                                        dns=config['dns']['rules'][filters['dns_prefix']:],
+                                        outbounds=config['outbounds'][2:]))
+        except Exception:
+            self.route_history.pop(revision, None)
+            self.discard_relays(set(self.extra_relays) - previous)
+            raise
+        self.hit_map = hits
+        self.revision = revision
+        # Never reinterpret old indices with a newer policy; bound archived revisions.
+        self.route_history.pop(revision - 129, None)
+        self.discard_relays(previous - targets)
+
+    def discard_relays(self, tags):
+        for tag in tags:
+            stop_xray(self.extra_procs.pop(tag, None))
+            self.extra_relays.pop(tag, None)
 
     def checked(self, delay, error):
         self.last_error = error
@@ -595,13 +649,12 @@ class Session:
             self.helper = None
 
 
-def probe(node, cancel=None, direct=False):
+def probe(node, cancel=None, direct=False, interface=None):
     session = Session()
     try:
         if cancel and cancel.is_set():
             raise Problem(tr('Проверка остановлена'))
-        interface = None
-        if direct:
+        if direct and not interface:
             interface = tunnel.uplink()
         return session.start(node, cancel=cancel, interface=interface)
     finally:

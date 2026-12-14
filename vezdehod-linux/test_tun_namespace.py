@@ -94,7 +94,7 @@ class VPNTCP(socketserver.BaseRequestHandler):
     def handle(self):
         message = self.request.recv(128)
         self.request.sendall(b'vpn:' + message)
-        if message == b'stream':
+        if message == b'stream' or message.startswith(b'\x16\x03'):
             while data := self.request.recv(8192):
                 self.request.sendall(data)
 
@@ -186,15 +186,19 @@ def dns(host, address):
     assert socket.inet_ntoa(dns_query(host)[-4:]) == address
 
 
-def browser_route(name):
+def client_hello(name):
     out = ssl.MemoryBIO()
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).wrap_bio(ssl.MemoryBIO(), out, server_hostname=name)
     try:
         tls.do_handshake()
     except ssl.SSLWantReadError:
         pass
+    return out.read()
+
+
+def browser_route(name):
     with socket.create_connection((HOST, PORT), timeout=3) as sock:
-        sock.sendall(out.read())
+        sock.sendall(client_hello(name))
         return sock.recv(128).split(b':', 1)[0]
 
 
@@ -228,12 +232,166 @@ def clear_traffic(router):
     print('Clear: removed idle owners and history, same TCP/UDP sockets measured 5/5 and 2/6 new bytes; recording continued')
 
 
+def live_routes(session, prefs, node):
+    router = session.router
+    browser = prefs['policy']['items'][0]
+    dns('selected', '192.0.2.9')
+    group = routes.named_group('Test group', 'direct')
+    group['items'].append(routes.item('domain', 'selected.test', 'direct'))
+    changed = dict(browser, items=[group, *browser['items']])
+    draft = dict(prefs, policy=dict(prefs['policy'], items=[changed]))
+    with socket.create_connection((HOST, PORT), timeout=3) as first, socket.create_connection((HOST, PORT), timeout=3) as second:
+        for sock, host in [(first, 'selected.test'), (second, 'app.selected.test')]:
+            hello = client_hello(host)
+            sock.sendall(hello)
+            with sock.makefile('rb') as data:
+                assert data.read(len(hello)+4) == b'vpn:' + hello
+        try:
+            router.set_policy(dict(revision=1, rules=[dict(domain=['test'], action='route', outbound='missing')], dns=[]))
+        except engine.Problem:
+            pass
+        else:
+            raise AssertionError('Invalid update accepted')
+        first.sendall(b'ok')
+        assert first.recv(128) == b'ok'
+        session.apply_routes(draft)
+        try:
+            assert not first.recv(128)
+        except ConnectionResetError:
+            pass
+        second.sendall(b'unchanged')
+        assert second.recv(128) == b'unchanged'
+        assert not router.journal()
+    dns('selected', HOST)
+    router.set_journal(True)
+    assert browser_route('selected.test') == b'direct'
+    row = router.journal()[0]
+    assert row['revision'] == 1 and session.route_history[1][1][str(row['index'])] == (0, 0, 0)
+    group.update(target='vpn', server='new')
+    try:
+        session.apply_routes(draft)
+    except engine.Problem:
+        pass
+    else:
+        raise AssertionError('Missing relay accepted')
+    assert browser_route('selected.test') == b'direct'
+    session.apply_routes(dict(draft, rule_nodes={'new': node}))
+    assert browser_route('selected.test') == b'vpn'
+    assert router.journal()[0]['route'] == 'server' and router.journal()[-1]['revision'] == 1
+    with socket.create_connection((HOST, PORT), timeout=3) as pinned:
+        hello = client_hello('selected.test')
+        pinned.sendall(hello)
+        with pinned.makefile('rb') as data:
+            assert data.read(len(hello)+4) == b'vpn:' + hello
+        group['server'] = 'another'
+        session.apply_routes(dict(draft, rule_nodes={'another': dict(node, id='another')}))
+        try:
+            assert not pinned.recv(128)
+        except ConnectionResetError:
+            pass
+        assert list(session.extra_procs) == ['server-another']
+        assert browser_route('selected.test') == b'vpn'
+    session.apply_routes(prefs)
+    assert not session.extra_procs and not session.extra_relays
+    dns('selected', '192.0.2.9')
+    assert browser_route('selected.test') == b'vpn' and router.journal()[0]['route'] == 'vpn'
+    with socket.socket(type=socket.SOCK_DGRAM) as udp:
+        udp.settimeout(3)
+        udp.connect((HOST, PORT))
+        vpn = routes.any_application([routes.item('ip', '203.0.113.0/24', 'vpn')])
+        draft = dict(prefs, policy=dict(prefs['policy'], items=[vpn, browser]))
+        session.apply_routes(draft)
+        udp.send(b'ok')
+        assert udp.recv(128) == b'vpn:ok'
+        record = router.journal()[0]
+        assert record['network'] == 'udp' and record['active']
+        session.apply_routes(draft)
+        udp.send(b'ok')
+        assert udp.recv(128) == b'vpn:ok' and router.journal()[0]['id'] == record['id']
+        vpn['items'][0]['target'] = 'block'
+        session.apply_routes(draft)
+        deadline = time.monotonic() + 3
+        while router.journal()[0]['active']:
+            assert time.monotonic() < deadline, 'UDP connection not closed'
+            time.sleep(.01)
+        session.apply_routes(prefs)
+    router.set_journal(False)
+    print('Live relay switch and UDP: preserved unchanged flow, CIDR block closed affected flow')
+    print('Live rules: rejected invalid update, preserved sibling, changed exact route, added and removed relay, restored VPN and DNS')
+
+
+def live_filters(router):
+    name = Path(sys.executable).resolve().name
+    def blocked(host):
+        try:
+            reply = browser_route(host)
+        except ConnectionResetError:
+            reply = b''
+        assert reply == b'', (host, reply)
+    exact = dict(kind='domain', process=name, value='selected.test')
+    suffix = dict(kind='suffix', process=name, value='selected.test')
+    app = dict(kind='process', process=name)
+    address = dict(kind='ip', value=HOST, process=name)
+    router.set_manual([exact])
+    blocked('selected.test')
+    assert router.journal()[0]['reason'] == 'domain'
+    assert browser_route('app.selected.test') == b'vpn'
+    assert browser_route('notselected.test') == b'direct'
+    router.set_manual([suffix, app])
+    blocked('other.test')
+    router.set_manual([suffix])
+    blocked('app.selected.test')
+    assert browser_route('other.test') == b'direct'
+    with tempfile.TemporaryDirectory() as d:
+        exe = shutil.copy(sys.executable, Path(d, 'other-browser'))
+        def other():
+            program = ("from test_tun_namespace import browser_route\n"
+                       "try: print(browser_route('selected.test').decode())\n"
+                       "except ConnectionResetError: print()")
+            result = subprocess.check_output([exe, '-B', '-c', program], timeout=6)
+            return result.strip()
+        assert other() == b'direct'
+        router.set_manual([dict(exact, process='')])
+        assert other() == b''
+    router.set_manual([address])
+    blocked('other.test')
+    direct()
+    router.set_manual([])
+    assert browser_route('selected.test') == b'vpn' and browser_route('other.test') == b'direct'
+    router.set_journal(False)
+    with socket.create_connection((HOST, PORT), timeout=3) as first, socket.create_connection((HOST, PORT), timeout=3) as second:
+        for sock, host in [(first, 'selected.test'), (second, 'app.selected.test')]:
+            hello = client_hello(host)
+            sock.sendall(hello)
+            received = bytearray()
+            while len(received) < len(hello)+4:
+                chunk = sock.recv(8192)
+                assert chunk
+                received.extend(chunk)
+            assert received == b'vpn:' + hello
+        router.set_manual([exact])
+        try:
+            assert first.recv(128) == b''
+        except ConnectionResetError:
+            pass
+        second.sendall(b'still open')
+        assert second.recv(128) == b'still open'
+    print('Live filtering: target closed, same-IP sibling retained with journal off')
+    router.set_manual([dict(exact, until=int(time.time())+2)])
+    blocked('selected.test')
+    time.sleep(2)
+    assert browser_route('selected.test') == b'vpn'
+    router.set_manual([])
+    assert not router.journal()
+    print('Manual filters: exact, suffix, per-app, other process, global, IP, expiry, overlap and original routes verified')
+
+
 def process_block(router):
     pid = os.getpid()
     stamp = next(r['started'] for r in router.traffic()['usage'] if r['pid'] == pid)
     assert stamp > 0
     try:
-        router.block_process(pid, stamp + 1, True)
+        router.set_manual([dict(kind='pid', pid=pid, started=stamp + 1)])
     except engine.Problem:
         pass
     else:
@@ -245,7 +403,7 @@ def process_block(router):
         assert tcp.recv(128) == b'vpn:stream'
         udp.send(b'ok')
         assert udp.recv(128) == b'vpn:ok'
-        router.block_process(pid, stamp, True)
+        router.set_manual([dict(kind='pid', pid=pid, started=stamp)])
         assert all(r['blocked'] for r in router.traffic()['usage'] if r['pid'] == pid)
         try:
             assert not tcp.recv(128), 'Old TCP still passing data'
@@ -271,7 +429,7 @@ def process_block(router):
         cleared = router.traffic(reset=True)
         assert not cleared['connections'] and all(not r['up'] and not r['down'] for r in cleared['usage'])
         assert any(r['blocked'] for r in router.traffic()['usage'] if r['pid'] == pid)
-        router.block_process(pid, stamp, False)
+        router.set_manual([])
         assert not any(r['blocked'] for r in router.traffic()['usage'])
     echo()
     echo(kind=socket.SOCK_DGRAM)
@@ -358,6 +516,14 @@ def scenarios(port, udp):
             dns('selected', '192.0.2.9')
             assert router.report()['fallbacks'] == 2  # A fresh lookup followed the server switch.
             echo()
+            # Simulate the control socket being busy with a long resolver check.
+            # Switching must clear the cache through the separate monitor socket.
+            with router.lock:
+                switched = session.switch(node, backup, 'tun', prefs)
+            assert switched == 50 and session.router is router and session.tun_fd == fd
+            echo()
+            direct()
+            print('Switch: kept TUN and cleared DNS while diagnostic channel was occupied')
         finally:
             session.stop()
         print('Protected-only: live direct route, VPN transport recovery and VPN DNS failover')
@@ -393,7 +559,15 @@ def scenarios(port, udp):
                  'dns_protocol': 'udp', 'dns_local': HOST}
         session = engine.Session()
         try:
+            prefs['manual_filters'] = [dict(kind='domain', value='selected.test', process=browser['value'])]
             session.start(node, 'tun', prefs=prefs)
+            try:
+                assert not browser_route('selected.test')
+            except ConnectionResetError:
+                pass
+            session.router.set_manual([])
+            prefs.pop('manual_filters')
+            print('Startup filter applied before first TLS connection')
             assert browser_route('selected.test') == b'vpn'
             assert session.router.journal() == []
             session.router.set_journal(True)
@@ -414,6 +588,9 @@ def scenarios(port, udp):
             assert not summary['connections'] and 'other.test' not in str(summary)
             assert {r['route'] for r in summary['usage']} == {'vpn', 'direct'}
             print('Route journal: app, domain, TCP, VPN/direct decisions and clear verified')
+            session.router.set_journal(True)
+            live_filters(session.router)
+            live_routes(session, prefs, node)
             direct()
             assert browser_route('cover.test') == b'direct'
             for kind in (1, 65):

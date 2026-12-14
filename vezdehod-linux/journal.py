@@ -1,4 +1,5 @@
 """Live TUN usage, optional connection history and local client events."""
+import copy
 import os
 import time
 from collections import defaultdict
@@ -9,6 +10,7 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import GLib, Gtk, Pango
 
 import routes
+import manual
 from i18n import tr
 from profiles import Problem
 from tray import rate, volume
@@ -115,9 +117,12 @@ def cell(text, width, style='journal-cell', align=1):
     return value
 
 
+def route_name(route):
+    return {'vpn': 'VPN', 'server': tr('Отдельный VPN'), 'direct': tr('Напрямую'), 'block': tr('Блокировка')}[route]
+
+
 def route_badge(route):
-    title = {'vpn': 'VPN', 'server': tr('Отдельный VPN'), 'direct': tr('Напрямую'), 'block': tr('Блокировка')}[route]
-    badge = label(title, 'route-badge')
+    badge = label(route_name(route), 'route-badge')
     badge.add_css_class('route-' + ('vpn' if route == 'server' else route))
     badge.set_valign(Gtk.Align.CENTER)
     return badge
@@ -146,16 +151,61 @@ def flow_state(item):
     return tr('Открыто') if item['active'] else tr('Закрыто')
 
 
-def flow_badge(item):
+def rule_title(item):
+    number = item['rule'] + 1
+    return f"№{number} · {item['group']}" if item.get('group') else tr('Правило №{}', number)
+
+
+def flow_badge(item, navigate=None):
     badge = box(True, 2)
     badge.set_size_request(140, -1)
     badge.set_valign(Gtk.Align.CENTER)
     route = route_badge(item['route'])
+    if item.get('server_name'):
+        route.set_text('VPN · ' + item['server_name'])
+        route.set_tooltip_text(route.get_text())
+        route.set_max_width_chars(16)
+        route.set_ellipsize(Pango.EllipsizeMode.END)
     route.set_halign(Gtk.Align.START)
     badge.append(route)
-    if item.get('rule') is not None:
-        badge.append(cell(tr('Правило №{}', item['rule'] + 1), 140, 'muted', 0))
+    if item.get('reason'):
+        text = manual.titles()[item['reason']]
+        if item.get('until'):
+            text = tr('До {}', time.strftime('%H:%M', time.localtime(item['until'])))
+        elif item.get('scoped') and item['reason'] not in ('pid', 'process'):
+            text = item['process']
+        badge.append(cell(tr('Мой фильтр · {}', text), 140, 'muted', 0))
+    elif item.get('category'):
+        badge.append(cell(tr(routes.FILTERS[item['category']]), 140, 'muted', 0))
+    elif item.get('rule') is not None:
+        title = rule_title(item)
+        if navigate:
+            link = button('', lambda: navigate(item), style='route-source')
+            link.set_child(cell(title, 140, 'muted', 0))
+            link.set_tooltip_text(title)
+            badge.append(link)
+        else:
+            badge.append(cell(title, 140, 'muted', 0))
+    elif item['route'] == 'block':
+        badge.append(cell(tr('Политика TUN'), 140, 'muted', 0))
     return badge
+
+
+def menu_action(popover, icon, text, callback, style='process-history'):
+    def activate():
+        popover.popdown()
+        callback()
+    control = button('', activate, style=style)
+    face = box(spacing=10)
+    face.append(Gtk.Image(icon_name=icon, pixel_size=16))
+    title = label(text, 'action-title', True)
+    title.set_max_width_chars(40)
+    title.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+    face.append(title)
+    control.set_child(face)
+    control.update_property([Gtk.AccessibleProperty.LABEL], [text])
+    popover.get_child().append(control)
+    return control
 
 
 class JournalView:
@@ -171,15 +221,18 @@ class JournalView:
         self.selected = None
         self.cache = {}
         self.positions = {}
-        self.block_pending = set()
+        self.filter_domains = {}
         self.running = (None, [])
         self.mode = 0
+        self.flow_limit = 16
         self.stale = False
         self.ready_for_speed = False
         self.pause = Gtk.ToggleButton(label=tr('Пауза'), valign=Gtk.Align.CENTER)
         self.pause.connect('toggled', self.pause_changed)
         self.status = label('', 'setting-detail')
-        self.page.append(page_heading(tr('Журнал'), tr('Трафик приложений внутри TUN'), self.status, clickable(self.pause)))
+        self.manage = button(tr('Мои блокировки'), window.manual.show, style='rule-link')
+        self.page.append(page_heading(tr('Журнал'), tr('Трафик приложений внутри TUN'), self.manage,
+                                      self.status, clickable(self.pause)))
         self.meters = {}
         summary = box(spacing=12, style='traffic-overview')
         summary.set_homogeneous(True)
@@ -285,6 +338,7 @@ class JournalView:
         self.refresh()
 
     def filter_changed(self, *_):
+        self.flow_limit = 16
         self.scroll.get_vadjustment().set_value(0)
         self.refresh()
 
@@ -315,6 +369,7 @@ class JournalView:
                 self.head.append(label(tr('Назначение'), 'caption', True))
                 self.head.append(cell(tr('Маршрут'), 140, 'caption', 0))
                 self.head.append(cell(tr('Трафик'), 118, 'caption'))
+                self.head.append(cell('', 26))
             else:
                 self.head.append(label(tr('Событие'), 'caption', True))
         self.filter_changed()
@@ -399,7 +454,10 @@ class JournalView:
             self.clearing = None
             self.clear.set_sensitive(True)
             self.positions.clear()
-            self.block_pending.clear()
+            self.filter_domains = {}
+            if router and isinstance(self.window.active_prefs, dict):
+                protection = self.window.active_prefs.get('policy', {}).get('protection', {})
+                self.filter_domains = {host: (category, kind) for host, category, kind in routes.active_filters(protection)}
             self.running = (None, [])
             self.pending = None
             self.previous = None
@@ -454,8 +512,29 @@ class JournalView:
         elif w.prefs.get('journal_ttl'):
             cutoff = time.time() - w.prefs['journal_ttl']
             snapshot['connections'] = [r for r in snapshot['connections'] if r['time'] > cutoff]
+        history = getattr(w.session, 'route_history', {})
         for item in snapshot['connections']:
-            item['rule'] = w.session.hit_map.get(str(item['index']))
+            index = str(item['index'])
+            hits, paths, items = history.get(item.get('revision', 0), ({} if history else w.session.hit_map, {}, []))
+            item['rule'] = hits.get(index)
+            if index in paths:
+                path = item['rule_path'] = paths[index]
+                source = items[path[0]]
+                if len(path) > 1:
+                    source = source['items'][path[1]]
+                if len(path) == 3:
+                    item['group'] = source['value']
+                if item['route'] == 'server':
+                    node = source.get('default_server' if source['target'] == 'mixed' else 'server')
+                    item['server_name'] = w.active_prefs.get('rule_nodes', {}).get(node, {}).get('name')
+            if item['route'] == 'block' and index in hits and item['rule'] is None:
+                host = item['domain']
+                while host:
+                    match = self.filter_domains.get(host)
+                    if match and (match[1] == 'domain' or host == item['domain']):
+                        item['category'], item['filter_host'] = match[0], host
+                        break
+                    host = host.partition('.')[2]
         self.accept_snapshot(snapshot)
 
     def accept_snapshot(self, snapshot):
@@ -477,70 +556,378 @@ class JournalView:
         self.expanded.symmetric_difference_update([key])
         self.refresh()
 
-    def change_block(self, item):
+    def manual_changed(self):
+        self.pending = None
+        for row in self.usage:
+            row['blocked'] = any(manual.applies(entry, row) for entry in self.window.manual.items)
+        self.discard_rows()
+        self.refresh()
+        self.sample()
+
+    def confirm_pid(self, item):
         router = self.router
-        pid, started = item['pid'], item['started']
-        identity = pid, started
-        enable = not item.get('blocked')
-        def apply():
-            if self.router is not router or identity in self.block_pending or self.window.exiting:
-                return
-            self.block_pending.add(identity)
-            self.refresh()
-            job = self.window.probes.submit(router.block_process, pid, started, enable)
-            job.add_done_callback(lambda future: GLib.idle_add(finish, future))
-        def finish(future):
-            if self.window.exiting or self.window.journal is not self or self.router is not router:
-                return
-            self.block_pending.discard(identity)
-            try:
-                future.result()
-            except (OSError, ValueError, Problem) as exc:
-                reason = str(exc) if isinstance(exc, Problem) else tr('Не удалось изменить блокировку.')
-                Gtk.AlertDialog(message=reason).show(self.window)
-            else:
-                # Invalidate any snapshot taken before the acknowledgement. A
-                # service row and its parent editor can share the same sockets.
-                self.pending = None
-                for row in self.usage:
-                    if (row['pid'], row.get('started')) == identity:
-                        row['blocked'] = enable
-                self.sample()
-            self.refresh()
-        if not enable:
-            apply()
-            return
-        detail = tr('Закроются соединения всех сервисов этого PID в TUN. Новые соединения будут заблокированы до разблокировки или перезапуска маршрутизатора.')
+        detail = tr('Закроются соединения всех сервисов этого PID в TUN. Новые соединения будут заблокированы до разблокировки, завершения процесса или отключения VPN.')
         if item['process'] in ('code', 'code-insiders'):
             detail += '\n' + tr('Это может прервать чат и другие расширения VS Code.')
-        dialog = Gtk.AlertDialog(message=tr('Заблокировать {} · PID {}?', app_title(item['process']), pid),
+        dialog = Gtk.AlertDialog(message=tr('Заблокировать {} · PID {}?', app_title(item['process']), item['pid']),
                                  detail=detail, buttons=[tr('Отмена'), tr('Заблокировать процесс')],
                                  cancel_button=0, default_button=0)
         def confirmed(source, result):
-            if source.choose_finish(result) == 1:
-                apply()
+            if source.choose_finish(result) == 1 and self.router is router:
+                self.window.manual.add(manual.create('pid', process=item['process'], source=item))
         dialog.choose(self.window, None, confirmed)
 
+    def navigate(self, item):
+        w = self.window
+        history = getattr(w.session, 'route_history', {})
+        source = history.get(item.get('revision', 0))
+        index = item['rule']
+        if history and not source:
+            w.note.set_text(tr('Список правил изменился после подключения.'))
+            return
+        if source:
+            old = source[2][index]
+            current = w.rules.items
+            if index >= len(current) or current[index] != old:
+                matches = [i for i, rule in enumerate(current) if rule == old]
+                if len(matches) != 1:
+                    w.note.set_text(tr('Список правил изменился после подключения.'))
+                    return
+                index = matches[0]
+        w.rules.reveal_rule(index, item.get('rule_path', ())[1:])
+
+    def process_path(self, row):
+        if row.get('path'):
+            return row['path']
+        if row.get('pid') and row.get('started'):
+            return next((flow['path'] for flow in self.flows if flow.get('path') and
+                         flow['process'] == row['process'] and owner(flow)[1:] == owner(row)[1:]), '')
+        return ''
+
+    def open_app(self, item):
+        view = self.window.rules
+        self.window.stack.set_visible_child_name('rules')
+        path = self.process_path(item) or item['process']
+        for i, rule in enumerate(view.items):
+            if routes.process_matches(rule, path):
+                view.reveal_rule(i)
+                return
+        self.route_editor(item, 'mixed', True)
+
+    def route_editor(self, row, requested=None, whole=False):
+        w = self.window
+        router = self.router
+        policy = copy.deepcopy(w.prefs['policy'])
+        items = policy['items']
+        process = row['process']
+        path = self.process_path(row) or process
+        if path == process and process and any(
+                name.startswith('/') and Path(name).name == process
+                for r in items if r['kind'] == 'process' and r['on']
+                for name in (r['value'], *r.get('aliases', []))):
+            Gtk.AlertDialog(message=tr('Есть правило по пути. Выбери записанное соединение приложения.')).show(w)
+            return
+        row = dict(row, path=path)
+        host, ip = row.get('domain', ''), row.get('address', '')
+        options = []
+        if not whole and host:
+            options.extend([('domain', host, tr('Точный домен')), ('suffix', host, tr('Домен и поддомены'))])
+            parent = routes.parent_domain(host)
+            if parent:
+                options.append(('suffix', parent, '*.' + parent))
+        if not whole and ip:
+            options.append(('ip', ip, ip))
+        if process:
+            options.append(('process', process, tr('Всё приложение') + ' · ' + process))
+        if not options:
+            return
+        parents = [(i, f"№{i+1} · " + r['value']) for i, r in enumerate(items)
+                   if r['on'] and routes.process_matches(r, path)]
+        if process and not parents:
+            parents.append(('app', process))
+        parents.extend((i, f"№{i+1} · " + tr(routes.ANY_APP)) for i, r in enumerate(items) if r['kind'] == 'any' and r['on'])
+        parents.append(('any', tr('Любое приложение · новое правило')))
+        try:
+            hit, current = routes.lookup(items, host, path, ip)
+        except ValueError:
+            row['domain'] = host = ''
+            options = [opt for opt in options if opt[0] in ('ip', 'process')]
+            if not options:
+                return
+            hit, current = routes.lookup(items, host, path, ip)
+        if not whole and hit and items[hit[0]]['kind'] == 'any' and not process:
+            parents.sort(key=lambda pair: pair[0] != hit[0])
+        targets = dict(routes.TARGETS)
+        if whole:
+            targets['mixed'] = routes.MIXED
+        servers = {None: tr('Текущий сервер')}
+        for sub in w.subs:
+            servers.update((n['id'], n['name']) for n in sub['nodes'])
+        ids = list(servers)
+        if not current and not process and policy.get('unknown', 'vpn' if policy['default'] == 'direct' else 'default') != 'default':
+            current = {'target': policy.get('unknown', 'vpn')}
+        current = current or {'target': policy['default']}
+        if current['target'] == 'direct' and policy.get('strict'):
+            current = {'target': 'vpn'}
+        initial = 'vpn' if requested == 'server' else requested or current['target']
+        dialog = Gtk.Window(title=tr('Настроить правило…').rstrip('…'), transient_for=w, modal=True,
+                            default_width=510, resizable=False, destroy_with_parent=True)
+        form = box(True, 9, 'manual-form')
+        dialog.set_child(form)
+        title = label(host or ip or app_title(process), 'heading', True)
+        title.set_max_width_chars(55)
+        form.append(title)
+        form.append(label(f"{app_title(process)}  ·  PID {row['pid'] or '—'}", 'muted', True))
+        def field(text, choices, index=0):
+            line = box(spacing=10)
+            caption = label(text, 'setting-detail')
+            caption.set_xalign(0)
+            caption.set_size_request(132, -1)
+            line.append(caption)
+            control = dropdown(choices, index)
+            control.set_hexpand(True)
+            line.append(control)
+            form.append(line)
+            return control
+        scope = field(tr('Область'), [v[:44] for _, _, v in options])
+        parent = field(tr('Правило'), [v[:44] for _, v in parents])
+        group = field(tr('Группа'), [])
+        name = Gtk.Entry(placeholder_text=tr('Название группы'), max_length=60, margin_start=142)
+        form.append(name)
+        action = field(tr('Маршрут'), [tr(v) for v in targets.values()], list(targets).index(initial))
+        pinned = current.get('server') if requested in (None, 'server') else None
+        server = field(tr('VPN-сервер'), [v[:44] for v in servers.values()], ids.index(pinned) if pinned in ids else 0)
+        server.set_enable_search(True)
+        preview = label('', 'heading', True)
+        preview.set_max_width_chars(54)
+        form.append(preview)
+        notice = label('', 'setting-detail')
+        notice.set_wrap(True)
+        notice.set_xalign(0)
+        notice.set_max_width_chars(55)
+        form.append(notice)
+        consent = Gtk.CheckButton(label=tr('Изменить приоритет'))
+        form.append(consent)
+        footer = box()
+        footer.set_halign(Gtk.Align.END)
+        footer.append(button(tr('Отмена'), dialog.destroy))
+        submit = button(tr('Сохранить и применить'), lambda: update(apply=True), style='blue')
+        footer.append(submit)
+        form.append(footer)
+        groups = []
+        def update(*_, apply=False):
+            if group.get_selected() >= len(groups):
+                return
+            kind, value, _ = options[scope.get_selected()]
+            app = kind == 'process'
+            dest = parents[0 if app else parent.get_selected()][0]
+            selected = None if app else groups[group.get_selected()]
+            parent.get_parent().set_visible(not app)
+            group.get_parent().set_visible(not app)
+            name.set_visible(selected == 'new')
+            target = list(targets)[action.get_selected()]
+            ident = ids[server.get_selected()] if target == 'vpn' else None
+            server.get_parent().set_visible(target == 'vpn')
+            before = tr(routes.MIXED) if whole and hit and items[hit[0]]['target'] == 'mixed' else tr(routes.TARGETS[current['target']])
+            if current.get('server') and not whole:
+                before = servers.get(current['server'], tr('Сервер недоступен'))
+            after = servers[ident] if ident else tr(targets[target])
+            preview.set_text(tr('Было: {}   →   Станет: {}', before, after))
+            submit.set_sensitive(False)
+            consent.set_visible(False)
+            try:
+                live = (w.active_prefs or {}).get('policy', {})
+                if (not router or not w.session or w.session.router is not router or w.journal is not self or
+                        policy != w.prefs['policy'] or live.get('items') != items):
+                    raise ValueError(tr('Список правил изменился после подключения.'))
+                if not live.get('enabled') or not policy.get('enabled'):
+                    raise ValueError(tr('Включи «По правилам» и переподключи TUN.'))
+                if any(manual.applies(entry, row) for entry in w.manual.items) or routes.blocked_by(live.get('protection', {}), host):
+                    raise ValueError(tr('Сначала сними блокировку или добавь исключение в фильтрах.'))
+                if requested == 'server' and target == 'vpn' and not ident:
+                    raise ValueError(tr('Выбери отдельный VPN-сервер.'))
+                if selected == 'new':
+                    selected = routes.named_group(name.get_text(), target, ident)
+                draft, warnings, conflict = routes.plan(live, row, kind, value, target, ident, dest, selected)
+                if app:
+                    warnings.append(tr('Все процессы и псевдонимы этого приложения.'))
+                    if target == 'mixed':
+                        warnings.append(tr('Добавь условия в «Правилах».'))
+                elif dest == 'any' or isinstance(dest, int) and items[dest]['kind'] == 'any':
+                    warnings.append(tr('Все приложения'))
+                elif dest == 'app':
+                    warnings.append(tr('Остальной трафик приложения: {}', tr(routes.TARGETS[live['default']])))
+                else:
+                    warnings.append(tr('Остальные условия сохранятся.'))
+                if kind == 'ip':
+                    warnings.append(tr('IP может обслуживать несколько сайтов.'))
+                if kind == 'suffix':
+                    warnings.append('*.' + value)
+                consent.set_visible(conflict)
+                notice.set_text(' · '.join(warnings))
+                allowed = not conflict or consent.get_active()
+                submit.set_sensitive(allowed)
+                if apply and allowed:
+                    if draft != items:
+                        w.apply_items(draft)
+                    dialog.destroy()
+                    if target == 'mixed':
+                        w.stack.set_visible_child_name('rules')
+            except ValueError as exc:
+                notice.set_text(str(exc))
+        def choose(*_):
+            if group.get_selected() >= len(groups):
+                return
+            selected = groups[group.get_selected()]
+            if isinstance(selected, int):
+                rule = items[parents[parent.get_selected()][0]]['items'][selected]
+                action.set_selected(list(targets).index(rule['target']))
+                server.set_selected(ids.index(rule['server']) if rule.get('server') in servers and rule.get('server') else 0)
+            consent.set_active(False)
+            update()
+        def refresh_groups(*_):
+            dest = parents[parent.get_selected()][0]
+            choices = {None: tr('Без группы')}
+            if isinstance(dest, int):
+                for i, child in enumerate(items[dest].get('items', [])):
+                    if child['kind'] == 'group' and child['on']:
+                        choices[i] = child['value'] + ' · ' + tr(routes.TARGETS[child['target']])
+            choices['new'] = tr('Новая группа…')
+            groups.clear()
+            group.set_model(Gtk.StringList.new(list(choices.values())))
+            groups.extend(choices)
+            if (len(hit) == 3 and hit[0] == dest and hit[1] in groups and initial == current['target'] and
+                    current.get('server') == pinned and options[scope.get_selected()][:2] == (current['kind'], current['value'])):
+                group.set_selected(groups.index(hit[1]))
+            choose()
+        parent.connect('notify::selected', refresh_groups)
+        scope.connect('notify::selected', refresh_groups)
+        group.connect('notify::selected', choose)
+        name.connect('changed', update)
+        action.connect('notify::selected', update)
+        server.connect('notify::selected', update)
+        consent.connect('toggled', update)
+        refresh_groups()
+        dialog.present()
+        return dialog
+
     def process_actions(self, parent, key, item):
-        if not key[1] or not key[2]:
+        if not item['process']:
             return button(tr('Все соединения процесса'), lambda: self.connections(key), style='mini')
-        popover = Gtk.Popover()
-        actions = box(True, 4, 'process-options')
-        def show_connections():
-            popover.popdown()
-            self.connections(key)
-        def block():
-            popover.popdown()
-            self.change_block(item)
-        actions.append(button(tr('Все соединения процесса'), show_connections, style='process-history'))
-        actions.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-        blocked = item.get('blocked')
-        title = tr('Разблокировать') if blocked else tr('Заблокировать процесс')
-        parent.block_button = button(title, block, style='process-allow' if blocked else 'process-block')
-        actions.append(parent.block_button)
+        popover = Gtk.Popover(has_arrow=False, halign=Gtk.Align.END)
+        actions = box(True, 2, 'process-options')
         popover.set_child(actions)
+        manager = self.window.manual
+        menu_action(popover, 'vz-pulse-symbolic', tr('Все соединения процесса'), lambda: self.connections(key))
+        for title, icon, target in [(tr('Всё приложение через VPN'), 'vz-shield-symbolic', 'vpn'),
+                                    (tr('Всё приложение напрямую'), 'vz-direct-symbolic', 'direct'),
+                                    (tr('Смешанная маршрутизация'), 'vz-layers-symbolic', 'mixed'),
+                                    (tr('Назначить VPN-сервер…'), 'vz-servers-symbolic', 'server')]:
+            menu_action(popover, icon, title, lambda t=target: self.route_editor(item, t, True))
+        menu_action(popover, 'vz-rules-symbolic', tr('Открыть правила приложения'), lambda: self.open_app(item))
+        menu_action(popover, 'edit-copy-symbolic', tr('Копировать имя процесса'),
+                    lambda: self.window.get_clipboard().set(item['process']))
+        actions.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        matches = {r['kind']:r for r in manager.items if manual.applies(r, item)}
+        if 'process' in matches:
+            menu_action(popover, 'changes-allow-symbolic', tr('Снять фильтр приложения'),
+                        lambda: manager.remove(matches['process']), 'process-allow')
+        else:
+            menu_action(popover, 'vz-shield-symbolic', tr('Добавить приложение в фильтры…'),
+                        lambda: manager.editor('process', item))
+        if key[1] and key[2]:
+            if 'pid' in matches:
+                parent.block_button = menu_action(popover, 'changes-allow-symbolic', tr('Разблокировать PID'),
+                                                  lambda: manager.remove(matches['pid']), 'process-allow')
+            else:
+                parent.block_button = menu_action(popover, 'action-unavailable-symbolic',
+                                                  tr('Блокировать процесс · PID {}', key[1]),
+                                                  lambda: self.confirm_pid(item), 'process-block')
         menu = Gtk.MenuButton(label=tr('Действия'), popover=popover, always_show_arrow=True)
         menu.add_css_class('process-actions')
+        return clickable(menu)
+
+    def destination_menu(self, item):
+        w = self.window
+        popover = Gtk.Popover(has_arrow=False, halign=Gtk.Align.END)
+        def populate(*_):
+            actions = box(True, 2, 'process-options')
+            popover.set_child(actions)
+            title = label(item['domain'] or item['address'] or '—', 'heading', True)
+            title.set_max_width_chars(36)
+            title.set_margin_start(10)
+            actions.append(title)
+            current = item['route']
+            route = item.get('server_name') or route_name(current)
+            rule = rule_title(item) if item.get('rule') is not None else ''
+            if (w.session and getattr(w.session, 'revision', 0) != item.get('revision', 0)
+                    and not item.get('category') and not item.get('reason')):
+                live = w.active_prefs['policy']
+                try:
+                    path, match = routes.lookup(live['items'], item['domain'], item.get('path') or item['process'], item['address'])
+                except ValueError:
+                    path, match = (), {'target': current}
+                default = live['default']
+                if not item['process']:
+                    unknown = live.get('unknown', 'vpn' if default == 'direct' else 'default')
+                    if unknown != 'default':
+                        default = unknown
+                match = match or {'target': default}
+                current = 'server' if match.get('server') else match['target']
+                if current == 'direct' and live.get('strict'):
+                    current = 'vpn'
+                route = w.active_prefs.get('rule_nodes', {}).get(match.get('server'), {}).get('name') or route_name(current)
+                rule = tr('Правило №{}', path[0]+1) if path else ''
+            detail = ' · '.join(filter(None, (app_title(item['process']), route, rule)))
+            subtitle = label(detail, 'muted', True)
+            subtitle.set_max_width_chars(42)
+            subtitle.set_margin_start(10)
+            actions.append(subtitle)
+            actions.append(Gtk.Separator())
+            if item['domain'] or item['address']:
+                for text, icon, target in [(tr('Направить через VPN'), 'vz-shield-symbolic', 'vpn'),
+                                           (tr('Направить напрямую'), 'vz-direct-symbolic', 'direct'),
+                                           (tr('Выбрать VPN-сервер…'), 'vz-servers-symbolic', 'server'),
+                                           (tr('Настроить правило…'), 'vz-rules-symbolic', None)]:
+                    control = menu_action(popover, icon, text, lambda t=target: self.route_editor(item, t))
+                    if target == current:
+                        control.get_child().append(Gtk.Image(icon_name='object-select-symbolic', pixel_size=15))
+            if item.get('rule') is not None:
+                menu_action(popover, 'vz-rules-symbolic', tr('Перейти к правилу №{}', item['rule']+1),
+                            lambda: self.navigate(item))
+            actions.append(Gtk.Separator())
+            for entry in w.manual.items:
+                if manual.applies(entry, item):
+                    title = tr('Снять: {}', manual.target(entry))
+                    if entry['kind'] not in ('pid', 'process'):
+                        title += ' · ' + manual.scope(entry)
+                    menu_action(popover, 'changes-allow-symbolic', title, lambda e=entry: w.manual.remove(e), 'process-allow')
+            if item.get('filter_host'):
+                host = item['filter_host']
+                def exclude():
+                    dialog = Gtk.AlertDialog(message=tr('Исключить {} из библиотеки?', host),
+                        detail=tr('Для всех приложений. Изменение вступит в силу после переподключения.'),
+                        buttons=[tr('Отмена'), tr('Исключить')], cancel_button=0, default_button=0)
+                    def finish(source, result):
+                        if source.choose_finish(result) == 1:
+                            w.exclude_domain(host)
+                    dialog.choose(w, None, finish)
+                if host not in w.prefs['policy'].get('protection', {}).get('except', []):
+                    menu_action(popover, 'list-add-symbolic', tr('Добавить в исключения'), exclude)
+            if item['domain'] or item['address']:
+                menu_action(popover, 'list-add-symbolic', tr('Добавить в фильтры…'),
+                            lambda: w.manual.editor('domain' if item['domain'] else 'ip', item))
+                actions.append(Gtk.Separator())
+            if item['domain']:
+                menu_action(popover, 'edit-copy-symbolic', tr('Копировать домен'), lambda: w.get_clipboard().set(item['domain']))
+            if item['address']:
+                menu_action(popover, 'edit-copy-symbolic', tr('Копировать IP'), lambda: w.get_clipboard().set(item['address']))
+            if not actions.get_first_child():
+                menu_action(popover, 'vz-shield-symbolic', tr('Мои блокировки'), w.manual.show)
+        popover.connect('show', populate)
+        menu = Gtk.MenuButton(icon_name='view-more-symbolic', popover=popover, valign=Gtk.Align.CENTER)
+        menu.add_css_class('destination-menu')
+        menu.update_property([Gtk.AccessibleProperty.LABEL], [tr('Фильтры и действия')])
         return clickable(menu)
 
     def process_row(self, key, parts):
@@ -577,13 +964,18 @@ class JournalView:
                 columns.append(cell(tr('Маршрут'), 140, 'caption', 0))
                 columns.append(cell(tr('Приём'), 108, 'caption'))
                 columns.append(cell(tr('Отдача'), 108, 'caption'))
+                columns.append(cell('', 26))
                 detail.append(columns)
                 parent.destinations = box(True, 0)
                 parent.address_rows = {}
-                area = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=54)
-                area.set_child(parent.destinations)
-                parent.area = area
-                detail.append(area)
+                detail.append(parent.destinations)
+                parent.limit = 5
+                def show_more():
+                    parent.limit += 5
+                    self.refresh()
+                parent.more = button('', show_more, style='mini')
+                parent.more.set_halign(Gtk.Align.START)
+                detail.append(parent.more)
                 expander = Gtk.Expander(label=tr('По маршрутам и протоколам'))
                 expander.set_child(breakdown)
                 detail.append(expander)
@@ -605,14 +997,15 @@ class JournalView:
         if not self.record.get_active():
             parent.summary.set_text(tr('Для доменов и IP включи «Запись адресов».'))
             return
-        # Keep the viewport height and existing rows stable as transfers arrive.
-        if not hasattr(parent, 'slots'):
-            parent.slots = min(4, max(1, len(entries)))
-            parent.area.set_min_content_height(parent.slots * 54)
         known = sum(bool(r['active'] and r['address']) for r in entries)
         summary = tr('Открыто сейчас: {} · Из них с адресом: {} · Записей в журнале: {}', opened, known, len(entries))
         parent.summary.set_text(summary)
         parent.summary.set_tooltip_text(summary)
+        remaining = len(entries) - parent.limit
+        parent.more.set_visible(remaining > 0)
+        if remaining > 0:
+            parent.more.set_label(tr('Показать ещё {} · осталось {}', min(5, remaining), remaining))
+        entries = entries[:parent.limit]
         items = parent.address_rows
         rows = parent.destinations
         keys = {r['id'] for r in entries} or {None}
@@ -642,7 +1035,7 @@ class JournalView:
                 row.state = cell('', 115, 'muted', 0)
                 info.append(row.state)
                 row.append(info)
-                row.append(flow_badge(r))
+                row.append(flow_badge(r, self.navigate))
                 row.values = []
                 for style in ('traffic-down', 'traffic-up'):
                     column = box(True, 2)
@@ -651,6 +1044,7 @@ class JournalView:
                         row.values.append(value)
                         column.append(value)
                     row.append(column)
+                row.append(self.destination_menu(r))
                 items[key] = row
                 rows.append(row)
             row = items[key]
@@ -688,15 +1082,22 @@ class JournalView:
         destination.append(label(subtitle, 'muted', True))
         site.append(destination)
         row.append(site)
-        row.append(flow_badge(item))
+        row.append(flow_badge(item, self.navigate))
         traffic = box(True, 2)
         parent.metrics = [cell('', 118, 'traffic-down'), cell('', 118, 'traffic-up')]
         for value in parent.metrics:
             traffic.append(value)
         row.append(traffic)
         choose = button('', lambda: self.toggle(key), style='traffic-row')
+        row.set_margin_end(36)
         choose.set_child(row)
-        parent.append(choose)
+        line = Gtk.Overlay()
+        line.set_child(choose)
+        menu = self.destination_menu(item)
+        menu.set_halign(Gtk.Align.END)
+        menu.set_margin_end(12)
+        line.add_overlay(menu)
+        parent.append(line)
         if key in self.expanded:
             detail = box(spacing=10, style='traffic-detail')
             text = label('  ·  '.join(filter(None, (item['domain'], endpoint_text(item)))), 'heading', True)
@@ -719,7 +1120,7 @@ class JournalView:
             idle = not blocked and not active(values)
             shown = {'block'} if blocked else {direction(r) for r in data[1] if active(r)}
             if hasattr(row, 'block_button'):
-                row.block_button.set_sensitive(owner(data[1][0])[1:] not in self.block_pending)
+                row.block_button.set_sensitive(not self.window.manual.pending)
             for badge in row.badges:
                 badge.set_visible(idle or any(badge.has_css_class('route-' + route) for route in shown))
             row.badges.set_opacity(.64 if idle else 1)
@@ -753,6 +1154,10 @@ class JournalView:
             if rule['kind'] == 'process' and rule['target'] in routes.TARGETS:
                 text += '\n' + tr('Правило №{}: {}. Это не измеренный маршрут.', index + 1, tr(routes.TARGETS[rule['target']]))
         return text
+
+    def more_flows(self):
+        self.flow_limit += 16
+        self.refresh()
 
     def refresh(self):
         if not self.page.get_mapped() or self.route.get_selected() == Gtk.INVALID_LIST_POSITION:
@@ -813,6 +1218,9 @@ class JournalView:
                 if not matches(r, query) and query not in ' '.join((r['domain'], r['address'], str(r['port']))).casefold():
                     continue
                 display.append((r['id'], (r, r['id'] in self.expanded)))
+            if len(display) > self.flow_limit:
+                remaining = len(display) - self.flow_limit
+                display = display[:self.flow_limit] + [('more', tr('Показать ещё {} · осталось {}', min(16, remaining), remaining))]
             if not self.flows:
                 empty = tr('Ожидание новых соединений…')
         # Keep unchanged GTK rows to preserve scroll position and text selection.
@@ -829,21 +1237,22 @@ class JournalView:
             if key is not None and self.mode == 0:
                 parts = data[1]
                 shape = data[2], [(r['route'], r['network']) for r in parts], self.record.get_active(), bool(parts[0].get('blocked'))
-            elif key is not None and self.mode == 1:
+            elif key not in (None, 'more') and self.mode == 1:
                 shape = data[1], data[0]['active']
             if old and old[0] == shape:
                 row = old[1]
             else:
                 if old:
                     self.rows.remove(old[1])
-                if key is None:
+                if key == 'more':
+                    row = button(data, self.more_flows, style='rule-link')
+                elif key is None:
                     row = label(data, 'traffic-empty')
                     row.set_wrap(True)
                 elif self.mode == 0:
                     row = self.process_row(key, data[1])
-                    if old and data[2] and hasattr(old[1], 'slots') and hasattr(row, 'area'):
-                        row.slots = old[1].slots
-                        row.area.set_min_content_height(row.slots * 54)
+                    if old and hasattr(old[1], 'limit') and hasattr(row, 'limit'):
+                        row.limit = old[1].limit
                 elif self.mode == 1:
                     row = self.flow_row(data[0])
                 else:
@@ -852,7 +1261,7 @@ class JournalView:
                     row.append(label(data, 'heading', True))
                 self.rows.insert_child_after(row, previous)
                 self.cache[item] = shape, row
-            if key is not None and self.mode != 2:
+            if key not in (None, 'more') and self.mode != 2:
                 self.update_metrics(row, data)
                 if self.mode == 0 and data[2]:
                     self.show_destinations(row, details[key], data[0]['active'])

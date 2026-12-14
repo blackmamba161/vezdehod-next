@@ -1,3 +1,4 @@
+import copy
 import ipaddress
 import json
 import os
@@ -94,7 +95,7 @@ def add_app_domains(policy, target, process, domains):
         raise ValueError(tr('Включи правило VS Code и выбери «Смешанный».') if process == 'code' else
                          tr('Включи правило Chrome и выбери «Смешанный».'))
     conditions = group['items']
-    known = {(r['kind'], r['value']) for r in conditions}
+    known = {(r['kind'], r['value']) for _, r in leaves(conditions, disabled=True)}
     additions = [item(kind, host, target) for kind, hosts in domains.items() for host in hosts
                  if (kind, host) not in known]
     conditions.extend(additions)
@@ -171,38 +172,194 @@ def legacy():
     return result
 
 
-def preview(items, host, process):
+def parent_domain(host):
+    if host.count('.') < 2:
+        return None
+    import ctypes
+    try:
+        lib = ctypes.CDLL('libpsl.so.5')
+    except OSError:
+        return None
+    lib.psl_builtin.restype = ctypes.c_void_p
+    lib.psl_is_public_suffix.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    parent = host.partition('.')[2]
+    if not lib.psl_is_public_suffix(lib.psl_builtin(), parent.encode()):
+        return parent
+
+
+def leaves(children, disabled=False):
+    # Paths refer to the original ordered list, including disabled rows.
+    for i, child in enumerate(children):
+        if not disabled and not child['on']:
+            continue
+        if child['kind'] != 'group':
+            yield (i,), child
+            continue
+        for j, sub in enumerate(child['items']):
+            if disabled or sub['on']:
+                yield (i, j), dict(sub, target=child['target'], server=child.get('server'))
+
+
+def named_group(name, target, server=None, icon='folder-symbolic'):
+    name = name.strip()
+    if not name or len(name) > 60 or not name.isprintable() or target not in TARGETS:
+        raise ValueError(tr('Укажи название группы'))
+    group = dict(kind='group', value=name, target=target, on=True, items=[], icon=icon)
+    if target == 'vpn' and server:
+        group['server'] = server
+    return group
+
+
+def process_matches(rule, process):
+    return rule['kind'] == 'process' and any(
+        name == process if '/' in name else name.removesuffix('.exe') == Path(process).name
+        for name in (rule['value'], *rule.get('aliases', [])))
+
+
+def lookup(items, host, process, address=''):
     host = host.strip()
-    addr = None
+    addr = ipaddress.ip_address(address) if address else None
     if host:
         try:
             addr = ipaddress.ip_address(host)
+            host = ''
         except ValueError:
             host = domain(host)
-    for i, r in enumerate(items):
-        if not r['on']:
+    for i, rule in enumerate(items):
+        if not rule['on']:
             continue
-        if r['kind'] == 'any':
-            if preview(r['items'], host, process) is not None:
-                return i
-            continue
-        k, v = r['kind'], r['value']
-        if k == 'process':
-            # Xray strips .exe from rule names only, never from absolute paths.
-            if any(name == process if '/' in name else name.removesuffix('.exe') == Path(process).name
-                   for name in (v, *r.get('aliases', []))):
-                return i
-        elif ((k == 'domain' and host == v) or
-                (k == 'suffix' and (host == v or host.endswith('.' + v))) or
-                (k == 'ip' and addr and addr in ipaddress.ip_network(v))):
-            return i
+        if rule['kind'] == 'process':
+            if not process_matches(rule, process):
+                continue
+            if rule['target'] != 'mixed':
+                return (i,), rule
+        nested = rule['kind'] in ('any', 'process')
+        for path, leaf in leaves(rule['items']) if nested else [((), rule)]:
+            k, v = leaf['kind'], leaf['value']
+            if ((k == 'domain' and host == v) or
+                    (k == 'suffix' and (host == v or host.endswith('.' + v))) or
+                    (k == 'ip' and addr and addr in ipaddress.ip_network(v))):
+                return (i, *path), leaf
+        if rule['kind'] == 'process':
+            return (i,), dict(target=rule['default'], server=rule.get('default_server'))
+    return (), None
 
 
-def matched_target(rule, host):
+def preview(items, host, process):
+    path, _ = lookup(items, host, process)
+    return path[0] if path else None
+
+
+def matched_target(rule, host, address=''):
+    _, match = lookup([rule], host, rule.get('value', '').removesuffix('.exe'), address)
+    return match['target'] if match else None
+
+
+def mixed(rule):
     if rule['target'] != 'mixed':
-        return rule['target']
-    i = preview(rule['items'], host, '')
-    return rule['items'][i]['target'] if i is not None else rule.get('default')
+        rule['default'] = rule['target']
+        rule.pop('default_server', None)
+        if rule.get('server'):
+            rule['default_server'] = rule.pop('server')
+        rule.update(target='mixed')
+        rule.setdefault('items', [])
+
+
+def plan(policy, row, kind, value, target, server=None, parent=None, group=None):
+    """Return a draft and explicit priority changes. Never mutate the saved list."""
+    if policy.get('strict') and target == 'direct':
+        raise ValueError(tr('Строгий режим не разрешает прямой маршрут.'))
+    items = copy.deepcopy(policy['items'])
+    process = row.get('path') or row['process']
+    if parent is None:
+        parent = next((i for i, r in enumerate(items) if r['on'] and process_matches(r, process)), 'app')
+    if parent == 'app':
+        rule = item('process', row['process'], policy['default'])
+        items.append(rule)
+    elif parent == 'any':
+        rule = any_application()
+        items.append(rule)
+    else:
+        rule = items[parent]
+    if not rule['on']:
+        raise ValueError(tr('Включи правило или выбери другое.'))
+    changes = []
+    reorder = False
+    if kind == 'process':
+        if target == 'mixed':
+            if 'items' in rule:
+                rule.update(target='mixed')
+                rule.pop('server', None)
+            else:
+                mixed(rule)
+        else:
+            rule.update(target=target)
+            rule.pop('server', None)
+            if server and target == 'vpn':
+                rule['server'] = server
+        if rule.get('items') and target != 'mixed':
+            changes.append(tr('Условия сохранятся, но не будут действовать.'))
+    else:
+        if rule['target'] != 'mixed' and rule.get('items'):
+            changes.append(tr('Ранее сохранённые условия снова начнут действовать.'))
+        mixed(rule)
+        children = rule['items']
+        dest = item(kind, value, target)
+        if target == 'vpn' and server:
+            dest['server'] = server
+        container = children
+        if group is not None:
+            if isinstance(group, dict):
+                group = copy.deepcopy(group)
+                if any(c['kind'] == 'group' and c['value'].casefold() == group['value'].casefold() for c in children):
+                    raise ValueError(tr('Такое условие уже есть'))
+                children.append(group)
+            else:
+                group = children[group]
+            if not group['on'] or (group['target'], group.get('server')) != (target, dest.get('server')):
+                raise ValueError(tr('Выбери группу с таким же маршрутом или создай новую.'))
+            container = group['items']
+        roots = [r for r in items if r['kind'] == 'any'] if rule['kind'] == 'any' else [rule]
+        same = [(root['items'], path) for root in roots for path, c in leaves(root['items'], disabled=True)
+                if (kind, dest['value']) == (c['kind'], c['value'])]
+        if len(same) > 1:
+            raise ValueError(tr('Несколько одинаковых условий. Проверь приоритет в правилах.'))
+        if same:
+            previous, path = same[0]
+            source = previous if len(path) == 1 else previous[path[0]]['items']
+            if source is container:
+                source[path[-1]] = dest
+                changes.append(tr('Изменится существующее условие.'))
+            else:
+                source.pop(path[-1])
+                container.append(dest)
+                changes.append(tr('Условие будет перенесено в выбранную группу.'))
+        else:
+            container.append(dest)
+        # Check both SNI and address, including a wider network ahead of a domain.
+        host = row.get('domain', '') if kind == 'ip' else row.get('domain') or value
+        address = row.get('address', '') if kind != 'ip' else value
+        path, _ = lookup([rule], host, process, address)
+        outer = dest if group is None else group
+        if len(path) > 1 and children[path[1]] is not outer:
+            pos = next(i for i, c in enumerate(children) if c is outer)
+            children.insert(path[1], children.pop(pos))
+            reorder = True
+            changes.append(tr('Поднять выше условия №{}', path[1] + 1))
+        elif len(path) == 3 and container[path[2]] is not dest:
+            pos = next(i for i, c in enumerate(container) if c is dest)
+            container.insert(path[2], container.pop(pos))
+            reorder = True
+            changes.append(tr('Поднять выше условия №{}', path[2] + 1))
+    path, _ = lookup(items, row.get('domain', ''), process, row.get('address', ''))
+    if path and items[path[0]] is not rule:
+        pos = next(i for i, r in enumerate(items) if r is rule)
+        items.insert(path[0], items.pop(pos))
+        reorder = True
+        changes.append(tr('Поднять выше правила №{}', path[0] + 1))
+    if reorder:
+        changes.append(tr('Перестановка может изменить маршрут других адресов.'))
+    return items, changes, reorder
 
 
 def fast_rules(items, default, targets):
@@ -248,7 +405,7 @@ def ordered_rules(items, targets):
         k, v = r['kind'], r['value']
         if r['target'] == 'mixed':
             processes = [v, *r.get('aliases', [])]
-            for sub in ordered_rules([s for s in r['items'] if s['on']], targets):
+            for sub in ordered_rules([s for _, s in leaves(r['items'])], targets):
                 rules.append({**sub, 'process': processes})
             rules.append({'type': 'field', 'inboundTag': ['app-entry'], 'process': processes, **targets[r['default']]})
             continue
@@ -427,10 +584,10 @@ def apply_policy(c, policy, tun):
         # Keep the existing order and block rules, without editing user data.
         targets['direct'] = vpn
     items = [r for group in (policy['items'] if enabled else []) if group['on']
-             for r in (group['items'] if group['kind'] == 'any' else (group,)) if r['on']]
+             for _, r in (leaves(group['items']) if group['kind'] == 'any' else [((), group)])]
     domains = any(r['kind'] in ('domain', 'suffix') or
                   (r['target'] == 'mixed' and any(sub['on'] and sub['kind'] in ('domain', 'suffix')
-                                                 for sub in r['items'])) for r in items)
+                                                 for _, sub in leaves(r['items']))) for r in items)
     rules = []
     if strict or enabled:
         rules = fast_rules(items, default, targets)

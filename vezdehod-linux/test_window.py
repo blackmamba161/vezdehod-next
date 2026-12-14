@@ -36,6 +36,8 @@ class TestWindow:
         self.notify_connection = Mock()
         self.rows = {}
         self.ping_jobs = {}
+        self.ping_pool = Mock()
+        self.ping_pool.submit.side_effect = lambda *a, **kw: Future()
         self.probes = Mock()
         self.probes.submit.side_effect = lambda *a, **kw: Future()
         for key in ('note', 'summary', 'form', 'result', 'controls', 'ping_progress', 'sort_results',
@@ -285,3 +287,15 @@ class WindowTests(unittest.TestCase):
         self.assertLess(app.ping_order(current, 1000), app.ping_order(fast_old, 1000))
         self.assertEqual(app.ping_order(fast_old, 1000), app.ping_order({}, 1000))
         self.assertGreater(app.ping_order(timeout, 1000), app.ping_order({}, 1000))
+
+    @patch('app.GLib.idle_add')
+    @patch('app.save')
+    def test_batch_does_not_queue_behind_diagnostics_or_sort_per_ping(self, save, idle):
+        w = TestWindow()
+        app.Window.batch(w)
+        w.probes.submit.assert_not_called()
+        for node in w.nodes:
+            job = w.ping_jobs[node['id']]
+            job.set_result(42)
+            w.ping_done(node, job)
+        w.sort_results.assert_called_once()

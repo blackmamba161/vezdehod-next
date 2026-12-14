@@ -118,6 +118,14 @@ class Network(unittest.TestCase):
             self.assertEqual([call.args for call in recover.call_args_list], [(primary, {}), (backup, {})])
             stop.assert_not_called()
 
+    def test_switch_dns_flush_uses_independent_channel(self):
+        router = tunnel.Router.__new__(tunnel.Router)
+        router.monitor_lock = tunnel.threading.Lock()
+        router.monitor = Mock()
+        router.samples = io.BytesIO(b'ok\n')
+        router.clear_dns()
+        router.monitor.sendall.assert_called_once_with(b'flush-dns\n')
+
     def test_router_stats_can_carry_all_rule_hits(self):
         router = tunnel.Router.__new__(tunnel.Router)
         router.lock = tunnel.threading.Lock()

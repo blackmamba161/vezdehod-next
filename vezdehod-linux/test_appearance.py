@@ -23,7 +23,7 @@ class AppearanceTests(unittest.TestCase):
         self.addCleanup(bus.stop)
 
     def test_catalog(self):
-        for module in ('app', 'views', 'tray', 'routes', 'engine', 'profiles', 'tunnel', 'journal'):
+        for module in ('app', 'views', 'tray', 'routes', 'engine', 'profiles', 'tunnel', 'journal', 'manual'):
             tree = ast.parse((app.ROOT / (module + '.py')).read_text())
             for call in ast.walk(tree):
                 if isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'tr':
@@ -145,13 +145,17 @@ class AppearanceTests(unittest.TestCase):
     def test_filter_library_controls(self):
         prefs = {'policy': {'enabled': False, 'items': []}}
         w = Mock(prefs=prefs)
+        w.manual = app.ManualFilters(w)
         panel = views.protection_panel(w)
-        head, columns, _ = list(panel)
+        nav, overview, personal, book, imports = list(panel)
+        head, columns = list(overview)
         master = head.get_last_child()
         self.assertFalse(master.get_active())
         self.assertNotIn('protection', prefs['policy'])
         master.set_active(True)
-        categories, library = [column.get_first_child() for column in columns]
+        list(nav)[3].set_active(True)
+        categories = columns.get_first_child().get_first_child()
+        library = book.get_first_child()
         _, search, results, toolbar = list(library)
         settings = prefs['policy']['protection']
         search.set_text('ad.doubleclick.net')
@@ -159,7 +163,7 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(results.get_first_child().get_first_child().get_text(), 'doubleclick.net')
         results.get_first_child().get_last_child().emit('clicked')
         self.assertIsNone(routes.blocked_by(settings, 'ad.doubleclick.net'))
-        toolbar.get_first_child().set_active(True)
+        list(nav)[2].set_active(True)
         results.get_first_child().get_last_child().emit('clicked')
         self.assertEqual(routes.blocked_by(settings, 'ad.doubleclick.net'), 'ads')
         list(categories)[2].get_last_child().set_active(False)
@@ -174,7 +178,7 @@ class AppearanceTests(unittest.TestCase):
             image = views.rule_icon(routes.item('process', '/opt/' + exe, 'vpn'))
             self.assertEqual(Path(image.props.file).name, f'brand-{brand}.svg')
             self.assertIsNotNone(image.get_paintable())
-        window = Mock(prefs={'policy': dict(enabled=True, default='direct', items=[])}, subs=[])
+        window = Mock(prefs={'policy': dict(enabled=True, default='direct', items=[])}, subs=[], session=None)
         view = views.RulesView(window)
         view.edit()
         form = view.form.get_child()

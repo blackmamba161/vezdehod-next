@@ -1,26 +1,56 @@
 <div align="center">
   <img src="vezdehod-linux/vezdehod-next.svg" width="84" alt="Vezdehod Next logo">
   <h1>Vezdehod Next</h1>
-  <p>A native GTK 4 VPN and SOCKS5 client for Linux, powered by sing-box and Xray.<br>Route apps and sites through the VPN or directly. Inspect live connections by process,<br>compare upload and download speeds, and temporarily block an app’s traffic.</p>
+  <p>GTK 4 VPN and SOCKS5 client for Linux, powered by sing-box and Xray.<br>See which apps use the VPN, which connect directly, and how much data they transfer.<br>Change a route from the connection journal without restarting TUN.</p>
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.18~next10 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
+  **0.3.18~next13 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
 
 ![Servers in Vezdehod Next: Helsinki selected, VPN exit flag, traffic graph and HTTPS latency](docs/screenshots/servers.png)
 
-[Check a site’s route](#check-a-live-route) · [Find Codex traffic](#codex-in-vs-code) · [Block a process](#temporary-process-blocks) · [Settings gallery](#settings)
+[Change a route](#change-a-route-from-the-journal) · [Check a site’s route](#check-a-live-route) · [Find Codex traffic](#codex-in-vs-code) · [Block a process](#temporary-process-blocks) · [Settings gallery](#settings)
 
-*All 13 screenshots in this guide show 0.3.18~next10 with demo data. You supply your own subscription.*
+*Screenshots show next13 with a demo subscription, sample addresses and simulated traffic. Bring your own VPN subscription.*
+
+## Change a route from the journal
+
+In **next13**, the journal edits the same ordered list you see in [Rules](#routing). Start with **TUN → Use rules** enabled. In **Journal**, turn on **Log destinations** and open a new connection. Find the site under **Live** or **Connections**.
+
+| 1. Open **⋮** beside the site | 2. Choose the scope, group and server |
+| --- | --- |
+| [![Address menu for github.com with VPN, direct and dedicated server actions](docs/screenshots/address-menu.png)](docs/screenshots/address-menu.png) | [![Move GitHub and its subdomains into Work, routed through Paris](docs/screenshots/route-editor.png)](docs/screenshots/route-editor.png) |
+
+**Example:** Chrome currently sends `github.com` through the main VPN. Choose **Choose VPN server… → Domain and subdomains → Work** to move the existing condition to the group pinned to Paris. Check **Before → After**, then select **Save and apply**. Use **New group…** to create a group, or **Ungrouped** for an individual condition.
+
+- **Scope:** match one host, a domain including its subdomains, an eligible parent domain, one IP or the entire app. An IP can serve several sites. A site exception to a whole-app route keeps the old route for other traffic.
+- **Priority:** the first match wins. If another entry would take precedence, review the proposed move before confirming **Change priority**. Moving a group or app can affect its other destinations too.
+- **Live update:** the TUN router updates its rules and DNS together. Only connections whose route changes are closed; the app must open them again. **Undo** is available for 10 seconds. A journal row records the original decision. Click its rule number to locate the condition if the rule is still unchanged.
+
+Changing a route does not remove a filter or override strict mode. Reconnect after enabling rule mode or changing global network settings. Standalone SOCKS5 requires a reconnect for rule edits.
+
+<details>
+<summary>Earlier updates: next9–next12</summary>
+
+### New in next12
+
+- Expand a process for five complete rows without a nested scrollbar. Choose **Show more** for additional rows. Connections search covers all retained entries, not just the visible rows.
+- Ping jobs have their own queue. Only active probes animate. Results appear as they arrive, and the list sorts at completion or cancellation. DNS cache clearing during server changes no longer queues behind resolver diagnostics.
+
+### New in next11
+
+- [Manual filters](#temporary-process-blocks) for an app, a PID, a domain or an IP. Manage and undo blocks in the journal and settings, even after clearing history.
 
 ### What changed in next10 and next9
 
 - **Compact sidebar graph.** The graph redraws at the available size instead of stretching when the window is maximized. The timer, speeds and totals stay together under the exit IP.
 - **A fresh measurement without reconnecting.** Use **Journal → Clear journal** to remove inactive rows and history and start counting from zero. Open connections keep working, process blocks stay in effect and the sidebar still shows the whole session.
 - **One Actions menu per process.** Open all connections for the selected PID or temporarily block it. App and service icons distinguish the program from the destination, and the route column names the matching rule.
+
+</details>
 
 ## Choose how to connect
 
@@ -40,10 +70,10 @@ Use **Ubuntu 26.04 amd64** with GTK 4.16 or later. System VPN mode also needs a 
 
 1. [Build the current source](#build-from-source), or download **vezdehod-next-linux-amd64** from a successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). Check the revision. GitHub requires sign-in for CI artifacts.
 2. If upgrading, choose **Quit** in the tray. Closing the window normally just hides it. Quitting disconnects the VPN; the installed update takes effect on the next launch.
-3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next10_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
+3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next13_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
 
    ```sh
-   sudo apt install './vezdehod-next_0.3.18~next10_amd64.deb'
+   sudo apt install './vezdehod-next_0.3.18~next13_amd64.deb'
    ```
 
 4. Open **Vezdehod Next** from the desktop menu or run `vezdehod-next`. Choose **Servers → Add subscription**, paste a trusted HTTPS link and select a server.
@@ -65,7 +95,7 @@ Select a screenshot to open it at full size. Use the search field in Settings to
 | [Diagnostics](docs/screenshots/diagnostics.png) | Check routes and HTTPS, measure download speed and choose how long to keep journal entries. |
 | [View & language](docs/screenshots/appearance.png) | Change the illustration, theme, language, tray, sidebar and notifications. |
 
-Reconnect after changing network settings or rules. Changing the theme or language does not interrupt the connection.
+Reconnect after changing network settings. Changing the theme or language does not interrupt the connection.
 
 ## Working with servers
 
@@ -78,15 +108,17 @@ Reconnect after changing network settings or rules. Changing the theme or langua
 
 ## Routing
 
-![Rules: Chrome uses a mixed route with three site conditions, while Brave and Telegram use the VPN](docs/screenshots/rules.png)
+![Mixed Chrome rule with Development, Work and Local services groups](docs/screenshots/rules.png)
 
 Turn on **Use rules** and choose a **Fallback route**. Rules run from top to bottom. The first enabled match wins. Drag a row by its number to change the order.
 
 To send only selected sites through the VPN in Chrome, as in the screenshot:
 
 1. Open **Rules → Add rule**. Choose **Application**, enter `chrome`, select **Mixed** and save.
-2. Expand Chrome and select **＋ Condition**. Choose **Domain and subdomains**, enter `github.com` and select **Via VPN**.
-3. Set **Other app traffic** to **Direct**. Reconnect to apply the change.
+2. Expand Chrome, choose **＋ Group**, name it **Development** and select **Via VPN**. Inside that group, add `github.com` and `gitlab.com` with **＋ Condition → Domain and subdomains**.
+3. Set **Other app traffic** to **Direct**.
+
+A group shares one route and optional server. Use its menu to rename or delete it, its switch to disable it, and its number to drag it into position. Choose **Move…** on a condition to transfer it to another group. Existing ungrouped conditions keep their order.
 
 Chrome now sends `github.com` and `api.github.com` through the VPN, while unrelated sites use the direct route. A whole-app rule for Brave can send all of its traffic through the VPN instead. Use **Any app** for a domain or subnet rule that should apply across applications. If nothing matches inside an **Any app** group, the search continues below it.
 
@@ -98,9 +130,11 @@ A **Via VPN** rule can select a dedicated server in TUN mode. Up to four separat
 
 ### Gemini and Google AI Studio in Chrome
 
-Choose **Rules → Presets → Gemini / Google AI Studio · Chrome**, select a route and click **Add**. The preset adds up to 11 conditions to Chrome only: Gemini, AI Studio and the developer site include subdomains; the other eight entries are exact hosts. Existing entries keep their routes. If Chrome already has a whole-app rule, enable it and choose **Mixed** first. Reconnect after applying the preset.
+Choose **Rules → Presets → Gemini / Google AI Studio · Chrome**, select a route and click **Add**. The preset adds up to 11 conditions to Chrome only: Gemini, AI Studio and the developer site include subdomains; the other eight entries are exact hosts. Existing entries keep their routes. If Chrome already has a whole-app rule, enable it and choose **Mixed** first.
 
 ## Ads and trackers
+
+![Filter categories and session statistics](docs/screenshots/protection.png)
 
 In **Settings → Filters**, switch on **Ads and trackers**, then reconnect TUN. Recognized domains are checked before user rules, including direct routes inside TUN. This does not filter standalone SOCKS5, traffic outside the tunnel, or ads embedded in the same stream as a video.
 
@@ -134,9 +168,9 @@ New installations use Google with Cloudflare as backup over DoH. Older DNS selec
 
 In **Journal → Live**, look up an app or PID. **Stable order** keeps rows in place and appends new processes. Use **Active** to hide idle processes or sort by speed, volume or number of open connections. You can compare VPN and direct traffic without recording any addresses.
 
-![Chrome using VPN and direct routes at the same time, with two destinations and a separate ChatGPT / Codex row](docs/screenshots/journal.png)
+![Chrome using VPN and direct routes at the same time, with group names and a separate ChatGPT / Codex row](docs/screenshots/journal.png)
 
-**Read the example:** Chrome sends `github.com` through the VPN and connects to `disk.yandex.ru` directly. The sidebar’s **Exit IP** belongs to the VPN check. It does not describe every connection on the machine.
+**Read the example:** Chrome sends `github.com` through the VPN via **Development**, connects directly to `disk.yandex.ru` via **Local services** and uses the Paris server for `notion.so` via **Work**. The sidebar’s **Exit IP** belongs to the VPN check. It does not describe every connection on the machine.
 
 1. Turn on **Log destinations** (off by default), then open a **new connection**. Existing connections are not added retroactively.
 2. Expand a process to see the available hostname, IP and port, TCP/UDP, time, state, selected route, rule number when available, speeds and byte totals. Select an address to copy it. Use **Actions → All process connections** to search the recorded history. App and service icons come from bundled assets and local desktop icons, not remote favicon requests.
@@ -151,20 +185,31 @@ A browser may reuse a connection, hide a hostname or use its own DNS. A matching
 
 ### Codex in VS Code
 
-A rule for the `codex` executable does not cover traffic opened by the editor. Choose **Rules → Presets → ChatGPT / Codex · VS Code → Via VPN**, add the preset and reconnect. It adds `chatgpt.com` and `openai.com` with their subdomains to a mixed VS Code rule, preserving existing conditions. The first matching rule wins. Unmatched sites use the editor’s fallback route.
+A rule for the `codex` executable does not cover traffic opened by the editor. Add **Rules → Presets → ChatGPT / Codex · VS Code → Via VPN**. It adds `chatgpt.com` and `openai.com` with their subdomains to a mixed VS Code rule, preserving existing conditions. The first matching rule wins. Unmatched sites use the editor’s fallback route.
 
 Look for **ChatGPT / Codex** with **VS Code** and a PID underneath. This identifies the service rule, not a particular extension or conversation. Its counters are separate from other traffic under the same PID. A standalone Codex process appears as **Codex**.
 
 ### Temporary process blocks
 
-In **Journal → Live**, expand a process and choose **Actions → Block process**. Confirm to close its existing TUN connections and deny new TCP/UDP flows. To restore access, choose **All routes → Blocks**, expand the row and click **Actions → Unblock**. No VPN restart is needed.
+![Actions for the Chrome process: connection history, routing, filters and a PID block](docs/screenshots/process-menu.png)
+
+**Actions** applies to the actual executable. Changing the whole VS Code route also affects extensions sharing the editor. To change only a service, use the destination menu instead.
+
+In **Journal → Live**, expand a process. Choose **Actions → Block process · PID** for that instance until it exits or the VPN disconnects, or **Add app to filters…** to match every process using that executable name, including future launches.
+
+To block a destination, enable **Log destinations** and use **⋮ → Add to filters…** beside a destination in Live or Connections. Choose an exact hostname, a domain including its subdomains, or one IP. An identified process is preselected. Use **All apps** for a global block. An IP rule affects all ports and other sites sharing the address within the chosen scope.
+
+- Manual blocks close matching TUN connections immediately. **Undo** is available for ten seconds. Apps must reconnect closed sockets.
+- Search and remove entries from **Settings → Filters → My blocks**, **Journal → My blocks** or the matching address menu. Unblocking restores normal routing without overriding other blocks.
+- Filters for 15 minutes, 1 hour, 24 hours or until removed are saved in local settings, independently of destination logging. Session-only and PID filters stay in memory. Timers start on addition.
+- Journal rows show why a connection was rejected. Library exceptions require reconnecting; a routing-rule decision links to the matching rule. The ad filter switch does not disable manual blocks.
 
 > [!WARNING]
-> A block affects **every service sharing that PID**, including other editor extensions. It does not quit the app or block a different process with the same name. The block ends when that process or the TUN router restarts. It does not cover unidentified traffic, traffic outside TUN or DNS sent by a system service. Use **Rules** for persistent policy.
+> Blocking a process affects every service sharing that PID, including editor extensions. Matching depends on available hostnames and process identification. This does not cover traffic outside TUN, DNS handled by a separate system resolver or standalone SOCKS5.
 
-| [Unblock a process](docs/screenshots/blocked.png) | [Journal retention](docs/screenshots/diagnostics.png) |
+| [My blocks](docs/screenshots/blocked.png) | [Journal retention](docs/screenshots/diagnostics.png) |
 | --- | --- |
-| [![Temporarily blocked Firefox with the Actions menu](docs/screenshots/blocked.png)](docs/screenshots/blocked.png) | [![Diagnostics with a 15-minute retention period](docs/screenshots/diagnostics.png)](docs/screenshots/diagnostics.png) |
+| [![Manual app, domain and IP filters with removal controls](docs/screenshots/blocked.png)](docs/screenshots/blocked.png) | [![Diagnostics with a 15-minute retention period](docs/screenshots/diagnostics.png)](docs/screenshots/diagnostics.png) |
 
 ### Journal privacy and counters
 
@@ -212,7 +257,7 @@ For the [optional network integration test](vezdehod-linux/test_tun_namespace.py
 | Area | Files |
 | --- | --- |
 | Desktop UI, settings and translations | [app.py](vezdehod-linux/app.py) · [views.py](vezdehod-linux/views.py) · [i18n.py](vezdehod-linux/i18n.py) |
-| Journal, traffic accounting and process blocks | [journal.py](vezdehod-linux/journal.py) · [traffic.go](vezdehod-linux/core/nextbox/nextlog/traffic.go) · [test_journal.py](vezdehod-linux/test_journal.py) |
+| Journal, traffic accounting and process blocks | [manual.py](vezdehod-linux/manual.py) · [journal.py](vezdehod-linux/journal.py) · [traffic.go](vezdehod-linux/core/nextbox/nextlog/traffic.go) · [test_journal.py](vezdehod-linux/test_journal.py) |
 | Profiles, routing and Xray lifecycle | [profiles.py](vezdehod-linux/profiles.py) · [routes.py](vezdehod-linux/routes.py) · [engine.py](vezdehod-linux/engine.py) |
 | TUN, DNS and process routing | [tunnel.py](vezdehod-linux/tunnel.py) · [sing-box sources and patches](vezdehod-linux/core/nextbox/) |
 | Offline ad and tracker library | [filters.txt](vezdehod-linux/assets/filters.txt) |

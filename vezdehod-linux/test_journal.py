@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import app
 import journal
+import manual
 
 
 def usage(process='chrome', pid=42, route='vpn', network='tcp', down=0, up=0, active=1):
@@ -56,6 +57,7 @@ class TrafficTests(unittest.TestCase):
         w = Mock(prefs={}, events=[], journal_version=0, journal_router=None, busy=False, exiting=False)
         w.session = app.Session()
         router = w.session.router = Mock()
+        w.manual = manual.ManualFilters(w)
         view = w.journal = journal.JournalView(w)
         with patch.object(view.page, 'get_mapped', return_value=True):
             view.sync_router(router)
@@ -90,6 +92,7 @@ class JournalRefreshTests(unittest.TestCase):
         w = self.w = Mock(prefs={}, events=[(1, 'first')], journal_version=0, journal_confirmed=0,
                           busy=False, exiting=False, session=app.Session())
         self.router = w.session.router = w.journal_router = Mock()
+        w.manual = manual.ManualFilters(w)
         self.view = w.journal = journal.JournalView(w)
         mapped = patch.object(self.view.page, 'get_mapped', return_value=True)
         mapped.start()
@@ -243,7 +246,7 @@ class JournalRefreshTests(unittest.TestCase):
         self.assertEqual(first.get_first_child().get_last_child().get_first_child().get_text(), 'one.test')
         self.assertEqual(first.get_first_child().get_last_child().get_last_child().get_text(), '192.0.2.1:443')
         self.assertEqual(rows()[2].get_first_child().get_last_child().get_last_child().get_text(), '[2001:db8::1]:53')
-        self.assertEqual(list(first)[2].get_last_child().get_text(), journal.tr('Правило №{}', 5))
+        self.assertEqual(list(first)[2].get_last_child().get_child().get_text(), journal.tr('Правило №{}', 5))
         show(2)
         self.assertIs(rows()[1], first)
         self.assertIn(journal.rate(10), first.values[0].get_text())
@@ -270,6 +273,7 @@ class JournalRefreshTests(unittest.TestCase):
         self.assertEqual(set(self.view.rows.get_first_child().address_rows), {None})
 
     def test_blocked_process_survives_live_filter_and_does_not_follow_reused_pid(self):
+        self.w.manual.items = [manual.create('pid', process='chrome', source=usage())]
         rows = [dict(usage(active=0), blocked=True), dict(usage(), started=778)]
         result = Future()
         result.set_result(packet(1, *rows))
@@ -282,7 +286,7 @@ class JournalRefreshTests(unittest.TestCase):
         self.view.toggle(key)
         row = self.view.cache[0, key][1]
         row.block_button.emit('clicked')
-        self.w.probes.submit.assert_called_once_with(self.router.block_process, 42, 777, False)
+        self.w.worker.submit.assert_called_once_with(self.router.set_manual, [])
 
     def test_clear_while_paused_resets_totals_and_prunes_idle_processes(self):
         before = Future()
@@ -333,7 +337,7 @@ class JournalRefreshTests(unittest.TestCase):
                 ('anydesk', 'vk.com', 'anydesk', 'vk'),
                 ('codex', 'disk.yandex.ru', 'openai', 'yandex')]:
             flow = dict(usage(process), id=1, time=1, domain=domain, address='192.0.2.1', port=443)
-            line = self.view.flow_row(flow).get_first_child().get_child()
+            line = self.view.flow_row(flow).get_first_child().get_child().get_child()
             for column, brand, size in [(1, app_icon, 18), (2, site_icon, 16)]:
                 icon = list(line)[column].get_first_child()
                 self.assertTrue(icon.props.file.endswith('brand-' + brand + '.svg'))
@@ -354,10 +358,43 @@ class JournalRefreshTests(unittest.TestCase):
         menu = header.get_last_child()
         self.assertIsInstance(menu, app.Gtk.MenuButton)
         actions = menu.get_popover().get_child()
-        self.assertEqual(actions.get_last_child().get_label(), journal.tr('Заблокировать процесс'))
+        for action in actions:
+            if isinstance(action, app.Gtk.Button):
+                icon, title = list(action.get_child())
+                self.assertIsInstance(icon, app.Gtk.Image)
+                self.assertEqual(title.get_xalign(), 0)
+        self.assertIn('PID 42', actions.get_last_child().get_child().get_last_child().get_text())
         actions.get_first_child().emit('clicked')
         self.assertEqual(self.view.mode, 1)
         self.assertEqual(self.view.selected, key)
         self.assertIn((1, 1), self.view.cache)
         self.assertEqual(self.view.route.get_selected(), 0)
         self.assertEqual(self.view.protocol.get_selected(), 0)
+
+    def test_expanded_addresses_grow_without_nested_scroll(self):
+        def load(n):
+            flow = dict(usage(), index=2, time=10, address='192.0.2.1', port=443)
+            result = Future()
+            result.set_result(packet(n, usage(active=n), flows=[dict(flow, id=i+1, domain=f'site{i}.test') for i in range(n)]))
+            self.view.ready(self.router, 0, result)
+        load(1)
+        key = ('chrome', 42, 777)
+        self.view.toggle(key)
+        parent = self.view.cache[0, key][1]
+        load(5)
+        self.assertEqual(len(parent.address_rows), 5)
+        self.assertIs(parent.destinations.get_parent(), parent.get_last_child())
+        load(128)
+        self.assertEqual(len(parent.address_rows), 5)
+        parent.more.emit('clicked')
+        self.assertEqual(len(parent.address_rows), 10)
+        self.view.tabs[1].set_active(True)
+        self.assertLess(len(self.view.cache), 30)
+        self.view.search.set_text('site121.test')
+        self.view.refresh()
+        self.assertIn((1, 122), self.view.cache)
+
+    def test_destination_menu_no_overlapping_tooltip(self):
+        self.send(1)
+        menu = self.view.destination_menu(self.view.flows[0])
+        self.assertFalse(menu.get_has_tooltip())
