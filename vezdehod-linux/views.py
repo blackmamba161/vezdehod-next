@@ -1,11 +1,12 @@
 import json
 import subprocess
+from functools import cache
 from pathlib import Path
 
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
-from gi.repository import Gdk, Gtk, Pango
+from gi.repository import Gdk, Gio, Gtk, Pango
 
 import i18n
 from i18n import tr
@@ -55,7 +56,13 @@ def action_button(text, call, icon, style=None):
 
 APP_ICONS = {'google-chrome': 'chrome', 'google-chrome-stable': 'chrome', 'chrome': 'chrome',
              'brave-browser': 'brave', 'brave': 'brave', 'codex': 'openai', 'claude': 'claude',
-             'telegram': 'telegram', 'telegram-desktop': 'telegram'}
+             'telegram': 'telegram', 'telegram-desktop': 'telegram',
+             'firefox': 'firefoxbrowser', 'firefox-bin': 'firefoxbrowser', 'firefox-esr': 'firefoxbrowser',
+             'thunderbird': 'thunderbird', 'thunderbird-bin': 'thunderbird',
+             'code': 'visualstudiocode', 'code-insiders': 'visualstudiocode',
+             'msedge': 'microsoftedge', 'microsoft-edge': 'microsoftedge', 'opera': 'opera',
+             'signal-desktop': 'signal', 'discord': 'discord', 'slack': 'slack',
+             'spotify': 'spotify', 'steam': 'steam'}
 SITE_ICONS = {'github.com': 'github', 'youtube.com': 'youtube', 'youtu.be': 'youtube',
               'googlevideo.com': 'youtube', 'ytimg.com': 'youtube', 'hostinger.com': 'hostinger',
               'openai.com': 'openai', 'chatgpt.com': 'openai', 'claude.ai': 'claude',
@@ -66,11 +73,23 @@ SITE_ICONS = {'github.com': 'github', 'youtube.com': 'youtube', 'youtu.be': 'you
               'cdn-telegram.org': 'telegram', 'telegram-cdn.org': 'telegram'}
 
 
+@cache
+def desktop_icons():
+    icons = {}
+    for app in Gio.AppInfo.get_all():
+        exe = Path(app.get_executable() or '').name.lower()
+        if exe and exe not in ('env', 'flatpak', 'snap', 'sh', 'bash', 'python', 'python3') and app.should_show():
+            if icon := app.get_icon():
+                icons.setdefault(exe, icon)
+    return icons
+
+
 def rule_icon(rule):
     value = rule.get('value', '').lower()
     process = rule['kind'] == 'process'
     if process:
-        name = APP_ICONS.get(Path(value).name.removesuffix('.exe'))
+        exe = Path(value).name.removesuffix('.exe')
+        name = APP_ICONS.get(exe)
     else:
         name = next((brand for domain, brand in SITE_ICONS.items()
                      if value == domain or value.endswith('.' + domain)), None)
@@ -78,10 +97,33 @@ def rule_icon(rule):
         image = Gtk.Image.new_from_file(str(Path(__file__).parent / 'assets' / f'brand-{name}.svg'))
         if name in ('github', 'openai'):
             image.add_css_class('mono-brand')
+    elif process and (icon := desktop_icons().get(exe)):
+        image = Gtk.Image.new_from_gicon(icon)
     else:
         image = Gtk.Image.new_from_icon_name('vz-screen-symbolic' if process else 'vz-globe-symbolic')
     image.set_pixel_size(20 if process else 16)
     return image
+
+
+def process_picker():
+    prompt = tr('Из запущенных…')
+    picker = Gtk.DropDown.new_from_strings([prompt, *routes.running()])
+    picker.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, 'string'))
+    picker.set_enable_search(True)
+    factory = Gtk.SignalListItemFactory()
+
+    def bind(_, item):
+        name = item.get_item().get_string()
+        row = box(spacing=8)
+        if name != prompt:
+            row.append(rule_icon({'kind': 'process', 'value': name}))
+        row.append(label(name))
+        item.set_child(row)
+
+    factory.connect('bind', bind)
+    picker.set_factory(factory)
+    picker.set_list_factory(factory)
+    return picker
 
 
 def clickable(w, children=False):
@@ -292,7 +334,7 @@ class RulesView:
         for widget in (kind, entry, target, self.cancel(form)):
             first.append(widget)
         if not nested:
-            process = Gtk.DropDown(enable_search=True, model=Gtk.StringList.new([tr('Из запущенных…'), *routes.running()]))
+            process = process_picker()
             scope_hint = label(tr('Условия добавляются внутри строки правила.'), 'muted', True)
 
             def copy_process(w, _):
@@ -787,5 +829,5 @@ def settings_page(window):
                         switch(start.exists(), autostart), 'vz-bolt-symbolic', tr('В трее без автоматического подключения')))
     option(desktop, 'speed', tr('Скорость в панели'), tr('Загрузка через TUN рядом со значком'),
            'vz-speed-symbolic', tr('Загрузка через TUN рядом со значком'))
-    content.append(label(tr('Вездеход Next') + ' 0.3.15   ·   Xray 26.11.9', 'versions', True))
+    content.append(label(tr('Вездеход Next') + ' 0.3.16   ·   Xray 26.11.9', 'versions', True))
     return page

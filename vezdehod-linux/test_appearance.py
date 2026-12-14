@@ -71,6 +71,31 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(w.persist.call_count, 4)
 
     @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
+    @patch('views.routes.running', return_value=['Discord', 'firefox', 'thunderbird'])
+    def test_running_app_icons_and_selection(self, _):
+        for exe, brand in views.APP_ICONS.items():
+            image = views.rule_icon(routes.item('process', '/opt/' + exe, 'vpn'))
+            self.assertEqual(Path(image.props.file).name, f'brand-{brand}.svg')
+            self.assertIsNotNone(image.get_paintable())
+        window = Mock(prefs={'policy': dict(enabled=True, default='direct', items=[])})
+        view = views.RulesView(window)
+        view.edit()
+        form = view.form.get_child()
+        picker = form.get_last_child().get_first_child()
+        self.assertTrue(picker.get_enable_search())
+        self.assertIsNotNone(picker.get_expression())
+        picker.set_selected(2)
+        self.assertEqual(picker.get_selected_item().get_string(), 'firefox')
+        form.get_last_child().get_last_child().emit('clicked')
+        self.assertEqual(view.items, [routes.item('process', 'firefox', 'vpn')])
+        self.assertEqual(routes.preview(view.items, 'example.org', '/snap/firefox/123/usr/lib/firefox/firefox'), 0)
+        view.edit()
+        form = view.form.get_child()
+        form.get_last_child().get_first_child().set_selected(1)
+        form.get_last_child().get_last_child().emit('clicked')
+        self.assertEqual(view.items[0]['value'], 'Discord')
+
+    @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
     def test_server_flag_is_a_color_image(self):
         node = {'name': '🇪🇪 Tallinn'}
         widget = app.location_widget(node).get_first_child()
