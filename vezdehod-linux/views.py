@@ -407,20 +407,21 @@ class RulesView:
 
     def presets(self):
         row = box()
-        service = dropdown([*routes.PRESETS, routes.GEMINI_PRESET])
+        service = dropdown([*routes.PRESETS, routes.CODEX_EDITOR, routes.GEMINI_PRESET])
         service.set_hexpand(True)
         target = dropdown(map(tr, routes.TARGETS.values()))
         def commit():
             name = service.get_selected_item().get_string()
             route = list(routes.TARGETS)[target.get_selected()]
-            if name == routes.GEMINI_PRESET:
+            if name in (routes.GEMINI_PRESET, routes.CODEX_EDITOR):
+                add = routes.add_gemini if name == routes.GEMINI_PRESET else routes.add_editor_codex
                 try:
-                    chrome, count = routes.add_gemini(self.policy, route)
+                    group, count = add(self.policy, route)
                 except ValueError as exc:
                     self.window.note.set_text(str(exc))
                     return
-                self.expanded.add(id(chrome['items']))
-                self.full.add(id(chrome['items']))
+                self.expanded.add(id(group['items']))
+                self.full.add(id(group['items']))
             else:
                 apps, domains = routes.PRESETS[name]
                 result = []
@@ -1451,72 +1452,9 @@ def settings_page(window):
     def route_preview():
         window.stack.set_visible_child_name('rules')
         window.rules.preview()
-    journal = section(tr('Журнал событий'), 'layers', 'diagnostics',
-                      button(tr('Очистить'), window.clear_journal, style='rule-link'))
-    window.journal_switch = switch(window.journal_router is not None, window.set_journal)
-    form_row(journal, tr('Записывать маршруты приложений'),
-             tr('До 128 записей в памяти. Домены исключены из отчёта. Выключение удаляет записи соединений.'),
-             window.journal_switch)
-    filters = box(spacing=8, style='journal-tools')
-    query = Gtk.SearchEntry(placeholder_text=tr('Поиск по приложению, домену или событию'), hexpand=True)
-    kinds = [('all', tr('Все события')), ('system', tr('Система')), ('vpn', tr('Через VPN')),
-             ('direct', tr('Напрямую')), ('block', tr('Блокировки'))]
-    kind = dropdown([caption for _, caption in kinds])
-    filters.append(query)
-    filters.append(kind)
-    journal.append(filters)
-    scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=142,
-                                max_content_height=300, propagate_natural_height=True)
-    log = box(True, 0, 'journal-list')
-    scroll.set_child(log)
-    journal.append(scroll)
-    previous = None
-
-    def draw_journal(*_):
-        nonlocal previous
-        selected = kinds[kind.get_selected()][0]
-        text = query.get_text().strip().casefold()
-        rows = [(stamp, 'system', '', message, '') for stamp, message in window.events]
-        for event in window.route_events:
-            process = ''.join(c for c in event['process'] if c.isprintable()) or tr('Неизвестный процесс')
-            decision = event['route']
-            route = tr('VPN-сервер для правила') if decision == 'server' else tr(routes.TARGETS[decision])
-            number = event.get('rule')
-            if number is not None:
-                route += f' · №{number + 1}'
-            rows.append((event['time'], 'vpn' if decision == 'server' else decision, process,
-                         event['domain'] or '—', event['network'].upper() + ' · ' + route))
-        rows = [r for r in rows if (selected == 'all' or selected == r[1]) and text in ' '.join(r[2:]).casefold()]
-        rows.sort(key=lambda r: r[0], reverse=True)
-        if rows == previous:
-            return
-        previous = rows
-        while (child := log.get_first_child()) is not None:
-            log.remove(child)
-        if not rows:
-            log.append(label(tr('Нет совпадений') if text else tr('Пока нет записей.'), 'muted'))
-        for stamp, category, process, message, decision in rows:
-            row = box(spacing=12, style='journal-row')
-            row.append(label(time.strftime('%H:%M:%S', time.localtime(stamp)), 'journal-time'))
-            source = label(process or tr('Система'), 'journal-source')
-            source.set_max_width_chars(16)
-            source.set_ellipsize(Pango.EllipsizeMode.END)
-            source.set_tooltip_text(source.get_text())
-            row.append(source)
-            detail = label(message, 'heading', True)
-            detail.set_tooltip_text(message)
-            detail.set_selectable(True)
-            row.append(detail)
-            if decision:
-                badge = label(decision, 'route-badge')
-                badge.add_css_class('route-' + category)
-                badge.set_valign(Gtk.Align.CENTER)
-                row.append(badge)
-            log.append(row)
-
-    window.draw_journal = draw_journal
-    query.connect('search-changed', draw_journal)
-    kind.connect('notify::selected', draw_journal)
+    tools = section(tr('Журнал событий'), 'pulse', 'diagnostics',
+                    button(tr('Открыть журнал') + '  ›', lambda: window.stack.set_visible_child_name('journal'),
+                           style='rule-link'))
     def copy_report():
         session = window.session if window.state['mode'] == 'tun' else None
         window.get_clipboard().set(diagnostic_text(session, window.events))
@@ -1525,8 +1463,8 @@ def settings_page(window):
     controls.append(button(tr('Проверить маршрут'), route_preview))
     controls.append(label('', expand=True))
     controls.append(button(tr('Копировать отчёт без IP и ссылок'), copy_report, style='rule-link'))
-    journal.append(controls)
-    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next5   ·   Xray 26.11.9   ·   sing-box 1.12.25',
+    tools.append(controls)
+    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next7   ·   Xray 26.11.9   ·   sing-box 1.12.25',
                                      'versions', True))
     def align_values(container, group):
         for child in container:

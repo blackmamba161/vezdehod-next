@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -88,6 +89,25 @@ func checkDNS(ctx context.Context, tag string) int64 {
 	return time.Since(start).Milliseconds()
 }
 
+// Polling the live view must not queue behind a slow DNS health check.
+func monitor(file *os.File) {
+	defer file.Close()
+	input := bufio.NewScanner(file)
+	for input.Scan() {
+		if input.Text() != "traffic" {
+			return
+		}
+		data := map[string]any{"time": nextlog.SampleTime(), "usage": nextlog.Traffic(), "connections": nextlog.Decisions()}
+		line, err := json.Marshal(data)
+		if err != nil {
+			return
+		}
+		if _, err = file.Write(append(line, '\n')); err != nil {
+			return
+		}
+	}
+}
+
 func run() error {
 	if err := nextlog.Configure(os.Getenv("VZ_FILTER_LOG")); err != nil {
 		return err
@@ -124,6 +144,9 @@ func run() error {
 	}
 	if err = instance.Start(); err != nil {
 		return err
+	}
+	if fd, err := strconv.Atoi(os.Getenv("VZ_MONITOR_FD")); err == nil && fd >= 3 {
+		go monitor(os.NewFile(uintptr(fd), "traffic"))
 	}
 	fmt.Println("ready")
 	for {

@@ -74,6 +74,7 @@ button.power:active {transform:scale(.94);}
 .address-bar button {min-height:20px;border:none;padding:4px;background:transparent;}
 .address-bar button:hover {background:var(--hover);color:var(--iris);}
 .ip-value {color:var(--text);font-size:13px;font-weight:600;}
+.ip-caption {color:var(--muted);font-size:11px;font-weight:550;}
 .settings button.wifi-action {padding:3px 8px;font-size:12px;}
 .status.warning {background:var(--block-badge);color:var(--hot);}
 .graph {margin:3px 22px;}
@@ -178,12 +179,33 @@ button.filter.chosen {color:var(--pink);background:var(--select);}
 .metric-value {color:var(--sub);font-weight:620;font-size:13px;}
 .metric-value.good {color:var(--direct-ink);}
 .metric-value.bad {color:var(--hot);}
-.journal-tools {margin:5px 0 10px;}
-.journal-list {padding:0 6px 6px;}
-.journal-row {min-height:36px;border-top:1px solid var(--line);}
+.journal-page .page-heading {margin-bottom:12px;}
+.journal-page .setting-detail {font-size:12px;}
+.traffic-overview {margin-bottom:15px;}
+.traffic-tile {padding:12px 14px;background:var(--raised);border:1px solid var(--edge);border-radius:13px;}
+.traffic-tile image,.traffic-down {color:var(--iris);}
+.traffic-all image,.traffic-up {color:var(--pink);}
+.traffic-direct image {color:var(--direct-ink);}
+.traffic-down,.traffic-up,.journal-cell {font-variant-numeric:tabular-nums;font-weight:600;font-size:13px;}
+.traffic-tile .traffic-down,.traffic-tile .traffic-up {font-size:15px;font-weight:700;}
+.journal-tools {margin:0 0 12px;}
+.journal-tools dropdown > button,.journal-tools entry {padding:4px 8px;font-size:13px;}
+.journal-tools checkbutton {font-size:13px;color:var(--sub);}
+.journal-page .filters {padding-bottom:10px;}
+.journal-page .filters .muted {margin-right:5px;}
+.journal-row {min-height:40px;padding:0 12px;border-bottom:1px solid var(--line);}
 .journal-time {font-feature-settings:'tnum';font-size:12px;color:var(--muted);}
-.journal-source {min-width:110px;font-size:12px;color:var(--iris);font-weight:620;}
 .journal-row .heading {font-weight:480;font-size:13px;}
+.journal-page .traffic-row {min-height:48px;border-radius:0;background:transparent;padding:4px 12px;border:none;border-bottom:1px solid var(--line);}
+.journal-page .traffic-row:hover {background:var(--raised);}
+.traffic-row .muted,.traffic-detail .muted {font-size:11px;}
+.traffic-row .heading {font-size:13px;}
+.traffic-row .route-badge,.traffic-detail .route-badge {padding:2px 6px;min-height:19px;font-size:11px;}
+.traffic-detail {background:var(--group-surface);border-left:3px solid var(--iris);padding:10px 15px 9px 28px;}
+.traffic-detail button.mini {color:var(--iris);padding:2px 0;}
+.journal-hint,.traffic-empty {color:var(--muted);font-size:12px;margin:10px 2px 0;}
+.traffic-empty {margin:52px 18px;font-size:14px;}
+button.process-chip {background:var(--select);color:var(--pink);margin-bottom:8px;font-size:12px;}
 .diagnostic-actions {border-top:1px solid var(--line);padding:10px 0;}
 .settings expander {padding:8px 0 12px;color:var(--sub);}
 .settings textview,.settings textview text {color:var(--sub);background:var(--raised);font-size:12px;}

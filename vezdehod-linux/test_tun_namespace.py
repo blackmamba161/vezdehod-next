@@ -4,11 +4,13 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import socketserver
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from unittest.mock import patch
@@ -90,7 +92,11 @@ class DirectDNS(socketserver.BaseRequestHandler):
 
 class VPNTCP(socketserver.BaseRequestHandler):
     def handle(self):
-        self.request.sendall(b'vpn:' + self.request.recv(128))
+        message = self.request.recv(128)
+        self.request.sendall(b'vpn:' + message)
+        if message == b'stream':
+            while data := self.request.recv(8192):
+                self.request.sendall(data)
 
 
 class VPNUDP(socketserver.BaseRequestHandler):
@@ -210,7 +216,39 @@ def scenarios(port, udp):
             prefs = {'policy': split, 'kill': 'protected', 'dns_protocol': 'udp', 'dns_local': HOST}
             session.start(node, 'tun', prefs=prefs)
             echo()
+            echo(kind=socket.SOCK_DGRAM)
             direct()
+            snapshot = session.router.traffic()
+            assert snapshot['connections'] == [], snapshot
+            measured = {(item['process'], item['network'], item['route']): item for item in snapshot['usage']}
+            for protocol in ('tcp', 'udp'):
+                row = measured[Path(sys.executable).resolve().name, protocol, 'vpn']
+                assert (row['pid'], row['up'], row['down']) == (os.getpid(), 2, 6), row
+                assert 'domain' not in row and 'address' not in row, row
+            row = measured['perl', 'tcp', 'direct']
+            assert row['pid'] != os.getpid() and (row['up'], row['down']) == (2, 9), row
+            print('Traffic: verified PID, TCP/UDP 2 B up / 6 B down and direct 2 B up / 9 B down')
+            session.router.set_journal(True)
+            with socket.create_connection((HOST, PORT), timeout=4) as connection:
+                connection.sendall(b'stream')
+                with connection.makefile('rb') as response:
+                    assert response.read(10) == b'vpn:stream'
+                    first = session.router.traffic()
+                    flow = first['connections'][0]
+                    assert (flow['active'], flow['up'], flow['down']) == (1, 6, 10), flow
+                    payload = bytes(range(256)) * 256
+                    connection.sendall(payload)
+                    assert response.read(len(payload)) == payload
+                    second = session.router.traffic()
+                    current = second['connections'][0]
+                    assert current['id'] == flow['id'] and second['time'] > first['time']
+                    assert current['up'] - flow['up'] == current['down'] - flow['down'] == len(payload)
+            deadline = time.monotonic() + 4
+            while session.router.traffic()['connections'][0]['active']:
+                assert time.monotonic() < deadline, 'Closed TCP flow still active'
+                time.sleep(.02)
+            session.router.set_journal(False)
+            print('Live connection: open/closed state and 64 KiB in each direction verified')
             dns('selected', '192.0.2.9')
             assert session.router.report()['fallbacks'] == 1
             fd, router = session.tun_fd, session.router
@@ -232,6 +270,31 @@ def scenarios(port, udp):
             session.stop()
         print('Protected-only: live direct route, VPN transport recovery and VPN DNS failover')
 
+        policy = dict(enabled=True, default='direct', unknown='default', items=[
+            routes.item('process', 'codex', 'vpn')])
+        routes.add_editor_codex(policy, 'vpn')
+        session = engine.Session()
+        try:
+            session.start(node, 'tun', prefs={'policy': policy, 'dns_protocol': 'udp', 'dns_local': HOST})
+            with tempfile.TemporaryDirectory() as folder:
+                for name, hosts in [('codex', [('other.test', 'vpn')]),
+                                    ('code', [('chatgpt.com', 'vpn'), ('api.openai.com', 'vpn'),
+                                              ('notchatgpt.com', 'direct'), ('other.test', 'direct')])]:
+                    exe = shutil.copy(sys.executable, Path(folder, name))
+                    program = ('from test_tun_namespace import browser_route; '
+                               f'print([browser_route(host).decode() for host, _ in {hosts!r}])')
+                    actual = subprocess.check_output([exe, '-B', '-c', program], timeout=15, text=True)
+                    assert actual.strip() == repr([route for _, route in hosts]), (name, actual)
+                    stats = session.router.traffic()
+                    assert not stats['connections']
+                    groups = {(r['process'], r['route'], r.get('service')) for r in stats['usage']}
+                    assert (name, 'vpn', 'ChatGPT / Codex' if name == 'code' else None) in groups, groups
+            assert ('code', 'direct', None) in groups, groups
+            assert 'chatgpt.com' not in str(stats['usage'])
+            print('Codex VPN; VS Code ChatGPT and OpenAI VPN, unrelated TLS direct on same IP; separate usage without addresses')
+        finally:
+            session.stop()
+
         browser = routes.item('process', Path(sys.executable).resolve().name, 'mixed')
         browser['items'] = [routes.item('suffix', 'selected.test', 'vpn')]
         prefs = {'policy': dict(enabled=True, default='direct', unknown='default', items=[browser]),
@@ -249,9 +312,15 @@ def scenarios(port, udp):
             assert [(r['domain'], r['route']) for r in entries] == [
                 ('other.test', 'direct'), ('notselected.test', 'direct'), ('app.selected.test', 'vpn')], entries
             assert all(r['network'] == 'tcp' and r['process'] == Path(sys.executable).resolve().name for r in entries)
+            assert all(r['pid'] == os.getpid() and r['port'] == PORT and r['address'] == HOST for r in entries), entries
+            assert all(r['up'] > 0 and r['down'] > 0 for r in entries), entries
+            assert len({r['id'] for r in entries}) == 3
             assert 'app.selected.test' not in str(session.router.report())
             session.router.set_journal(False)
             assert session.router.journal() == []
+            summary = session.router.traffic()
+            assert not summary['connections'] and 'other.test' not in str(summary)
+            assert {r['route'] for r in summary['usage']} == {'vpn', 'direct'}
             print('Route journal: app, domain, TCP, VPN/direct decisions and clear verified')
             direct()
             assert browser_route('cover.test') == b'direct'

@@ -1,0 +1,82 @@
+--- a/common/process/searcher_linux_shared.go
++++ b/common/process/searcher_linux_shared.go
+@@ -10,6 +10,7 @@
+ 	"net/netip"
+ 	"os"
+ 	"path"
++	"strconv"
+ 	"strings"
+ 	"syscall"
+ 	"unicode"
+@@ -150,10 +151,10 @@
+ 	return
+ }
+ 
+-func resolveProcessNameByProcSearch(inode, uid uint32) (string, error) {
++func resolveProcessNameByProcSearch(inode, uid uint32) (string, uint32, error) {
+ 	files, err := os.ReadDir(pathProc)
+ 	if err != nil {
+-		return "", err
++		return "", 0, err
+ 	}
+ 
+ 	buffer := make([]byte, syscall.PathMax)
+@@ -187,12 +188,14 @@
+ 			}
+ 
+ 			if bytes.Equal(buffer[:n], socket) {
+-				return os.Readlink(path.Join(processPath, "exe"))
++				exe, err := os.Readlink(path.Join(processPath, "exe"))
++				pid, _ := strconv.ParseUint(f.Name(), 10, 32)
++				return exe, uint32(pid), err
+ 			}
+ 		}
+ 	}
+ 
+-	return "", fmt.Errorf("process of uid(%d),inode(%d) not found", uid, inode)
++	return "", 0, fmt.Errorf("process of uid(%d),inode(%d) not found", uid, inode)
+ }
+ 
+ func isPid(s string) bool {
+--- a/common/process/searcher_linux.go
++++ b/common/process/searcher_linux.go
+@@ -34,13 +34,14 @@
+ 		Misses.Add(1)
+ 		return nil, err
+ 	}
+-	processPath, err := resolveProcessNameByProcSearch(inode, uid)
++	processPath, pid, err := resolveProcessNameByProcSearch(inode, uid)
+ 	if err != nil {
+ 		Misses.Add(1)
+ 		s.logger.DebugContext(ctx, "find process path: ", err)
+ 	}
+ 	return &Info{
+ 		UserId:      int32(uid),
++		ProcessID:   pid,
+ 		ProcessPath: strings.TrimSuffix(processPath, " (deleted)"),
+ 	}, nil
+ }
+--- a/route/route.go
++++ b/route/route.go
+@@ -144,7 +144,9 @@
+ 	if selectedRule == nil {
+ 		decisionIndex = -1
+ 	}
+-	nextlog.Route(&metadata, decisionIndex, selectedOutbound.Tag())
++	upload, download, done := nextlog.Track(&metadata, decisionIndex, selectedOutbound.Tag())
++	conn = bufio.NewInt64CounterConn(conn, upload, download)
++	onClose = N.AppendClose(onClose, done)
+ 	if selectedOutbound.Tag() == "direct" {
+ 		DirectCount.Add(1)
+ 	} else {
+@@ -266,7 +268,9 @@
+ 	if selectedRule == nil {
+ 		decisionIndex = -1
+ 	}
+-	nextlog.Route(&metadata, decisionIndex, selectedOutbound.Tag())
++	upload, download, done := nextlog.Track(&metadata, decisionIndex, selectedOutbound.Tag())
++	conn = bufio.NewInt64CounterPacketConn(conn, upload, nil, download, nil)
++	onClose = N.AppendClose(onClose, done)
+ 	if selectedOutbound.Tag() == "direct" {
+ 		DirectCount.Add(1)
+ 	} else {

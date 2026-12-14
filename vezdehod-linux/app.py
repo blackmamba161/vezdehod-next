@@ -21,6 +21,7 @@ from engine import ROOT, Session, download, download_speed, exit_ip_info, probe,
 from profiles import PING_LIFETIME, Problem, best_node, display_name, load, ping_order, recent, save
 from tray import Traffic, Tray, volume, rate, proxy_counts
 from chart import gauge, texture
+from journal import JournalView
 from views import (RulesView, action_button, box, button, clickable, icon_label, label, language_dropdown,
                    page_heading, preferences, settings_page, wifi_id)
 
@@ -129,9 +130,9 @@ class Window(Gtk.ApplicationWindow):
         self.stats_pending = None
         self.next_stats = 0
         self.events = deque(maxlen=128)
-        self.route_events = []
         self.journal_router = None
         self.journal_version = 0
+        self.journal_confirmed = 0
         self.filter_logged = None
         self.filter_details = []
         self.filter_log_router = None
@@ -276,7 +277,11 @@ class Window(Gtk.ApplicationWindow):
         self.ip_value.set_selectable(True)
         self.ip_value.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
         address.append(self.ip_flag)
-        address.append(self.ip_value)
+        ip_field = box(True, 1)
+        ip_field.set_valign(Gtk.Align.CENTER)
+        ip_field.append(label(tr('Выходной IP'), 'ip-caption', True))
+        ip_field.append(self.ip_value)
+        address.append(ip_field)
         self.ip_copy = button(tr('Копировать IP'), self.copy_ip, 'edit-copy-symbolic', 'mini')
         address.append(self.ip_copy)
         side.append(address)
@@ -318,11 +323,14 @@ class Window(Gtk.ApplicationWindow):
         self.stack.add_titled(main, 'servers', tr('Серверы'))
         self.rules = RulesView(self, rule_groups)
         self.stack.add_titled(self.rules.page, 'rules', tr('Правила'))
+        self.journal = JournalView(self)
+        self.stack.add_titled(self.journal.page, 'journal', tr('Журнал'))
         self.settings = Gtk.Frame()
         self.settings.set_child(settings_page(self))
         self.stack.add_titled(self.settings, 'settings', tr('Настройки'))
         tab = self.nav.get_first_child()
-        for key, title in [('servers', tr('Серверы')), ('rules', tr('Правила')), ('settings', tr('Настройки'))]:
+        for key, title in [('servers', tr('Серверы')), ('rules', tr('Правила')),
+                           ('pulse', tr('Журнал')), ('settings', tr('Настройки'))]:
             tab.set_child(icon_label(title, key))
             tab = tab.get_next_sibling()
         self.theme(self.prefs.get('light', False))
@@ -637,9 +645,8 @@ class Window(Gtk.ApplicationWindow):
         router = self.session.router if self.session else None
         self.journal_version += 1
         version = self.journal_version
-        self.route_events = []
         self.journal_router = router if enabled else None
-        self.draw_journal()
+        self.journal.reset_details()
         if not router:
             return
         def finish(result):
@@ -647,21 +654,22 @@ class Window(Gtk.ApplicationWindow):
                 return
             try:
                 result.result()
+                self.journal_confirmed = version
             except (OSError, ValueError, Problem):
                 self.journal_router = None
-                self.journal_switch.set_active(False)
+                self.journal.record.set_active(False)
                 self.log_event(tr('Не удалось изменить журнал соединений.'))
-                self.draw_journal()
-            self.next_stats = 0
+                self.journal.refresh()
+            self.journal.sample()
         self.worker.submit(router.set_journal, enabled).add_done_callback(lambda f: GLib.idle_add(finish, f))
 
     def clear_journal(self):
         self.events.clear()
+        self.journal.paused_events = ()
         if self.journal_router:
             self.set_journal(True)
         else:
-            self.route_events = []
-            self.draw_journal()
+            self.journal.reset_details()
 
     def log_filter_activity(self, session):
         if not self.prefs.get('filter_events'):
@@ -825,11 +833,9 @@ class Window(Gtk.ApplicationWindow):
         router = self.session.router if live and tun else None
         if self.journal_router is not None and self.journal_router is not router:
             self.journal_router = None
-            self.route_events = []
             self.journal_version += 1
-            self.journal_switch.set_active(False)
-        self.journal_switch.set_sensitive(router is not None and not self.busy)
-        self.draw_journal()
+            self.journal.record.set_active(False)
+        self.journal.sync_router(router)
         self.update_diagnostics(self.session if tun else None)
         self.check_now.set_sensitive(live and tun and not self.busy and not self.health_pending and bool(self.session.proc))
         self.dns_check.set_sensitive(self.check_now.get_sensitive())
@@ -1453,14 +1459,12 @@ class Window(Gtk.ApplicationWindow):
         if not visible and not self.prefs.get('filter_events'):
             return
         router = session.router
-        read_routes = visible and self.settings_section == 'diagnostics' and self.journal_router is router
-        version = self.journal_version
         read_events = (self.prefs.get('filter_details', False) and tab == 'settings' and
                        getattr(self, 'settings_section', '') == 'filters')
-        self.next_stats = now + (1 if read_routes else 3)
+        self.next_stats = now + 3
         def with_events():
-            return router.report(), router.journal() if read_routes else router.filter_log()
-        self.stats_pending = self.probes.submit(with_events if read_events or read_routes else router.report)
+            return router.report(), router.filter_log()
+        self.stats_pending = self.probes.submit(with_events if read_events else router.report)
 
         def finish(future):
             self.stats_pending = None
@@ -1468,13 +1472,7 @@ class Window(Gtk.ApplicationWindow):
                 return
             try:
                 result = future.result()
-                if read_routes:
-                    stats, entries = result
-                    if self.journal_router is router and version == self.journal_version:
-                        for item in entries:
-                            item['rule'] = session.hit_map.get(str(item['index']))
-                        self.route_events = entries
-                elif read_events:
+                if read_events:
                     stats, domains = result
                     if self.prefs.get('filter_details', False):
                         self.filter_details = domains
@@ -1519,6 +1517,7 @@ class Window(Gtk.ApplicationWindow):
                 if self.active_prefs.get('return_primary'):
                     self.check_primary()
                 self.sample_rules(session, now)
+                self.journal.sample()
             elif session.proc.poll() is not None:
                 self.session.stop()
                 self.disconnected()

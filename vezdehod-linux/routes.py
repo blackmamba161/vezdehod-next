@@ -22,6 +22,9 @@ LINK_RESOLVERS = ('1.1.1.1', '9.9.9.9', '1.0.0.1', '149.112.112.112',
                   '8.8.8.8', '8.8.4.4', '94.140.14.14', '94.140.15.15')
 DNS_PAIRS = (LINK_RESOLVERS[:2], ('1.1.1.1', '1.0.0.1'), ('9.9.9.9', '149.112.112.112'),
              LINK_RESOLVERS[4:6], LINK_RESOLVERS[6:])
+CODEX_SERVICE = 'ChatGPT / Codex'
+CODEX_EDITOR = CODEX_SERVICE + ' · VS Code'
+CODEX_DOMAINS = ('chatgpt.com', 'openai.com')
 GEMINI_PRESET = 'Gemini / Google AI Studio · Chrome'
 GEMINI_DOMAINS = {
     'suffix': ('gemini.google.com', 'aistudio.google.com', 'ai.google.dev'),
@@ -30,7 +33,7 @@ GEMINI_DOMAINS = {
                'generativelanguage.googleapis.com'),
 }
 PRESETS = {
-    'ChatGPT / Codex': ('codex', 'chatgpt.com openai.com oaistatic.com oaiusercontent.com oaistatsig.com'),
+    CODEX_SERVICE: ('codex', 'chatgpt.com openai.com oaistatic.com oaiusercontent.com oaistatsig.com'),
     'Claude': ('claude', 'claude.ai claude.com anthropic.com claudeusercontent.com'),
     'Telegram': ('Telegram telegram-desktop', 'telegram.org t.me telegram.me tdesktop.com telegra.ph telegram-cdn.org'),
     'YouTube': ('', 'youtube.com youtu.be youtube-nocookie.com googlevideo.com ytimg.com ggpht.com youtubei.googleapis.com youtube.googleapis.com'),
@@ -72,20 +75,30 @@ def item(kind, value, target, on=True):
 
 
 def add_gemini(policy, target):
+    return add_app_domains(policy, target, 'chrome', GEMINI_DOMAINS)
+
+
+def add_editor_codex(policy, target):
+    return add_app_domains(policy, target, 'code', {'suffix': CODEX_DOMAINS})
+
+
+def add_app_domains(policy, target, process, domains):
     items = policy['items']
-    chrome = next((r for r in items if r['kind'] == 'process' and Path(r['value']).name == 'chrome'), None)
-    if chrome is None:
-        chrome = item('process', 'chrome', 'mixed')
-        chrome['default'] = policy['default']
-        items.append(chrome)
-    elif chrome['target'] != 'mixed' or not chrome['on']:
-        raise ValueError(tr('Включи правило Chrome и выбери «Смешанный».'))
-    conditions = chrome['items']
+    group = next((r for r in items if r['kind'] == 'process' and any(
+        Path(value).name == process for value in (r['value'], *r.get('aliases', [])))), None)
+    if group is None:
+        group = item('process', process, 'mixed')
+        group['default'] = policy['default']
+        items.append(group)
+    elif group['target'] != 'mixed' or not group['on']:
+        raise ValueError(tr('Включи правило VS Code и выбери «Смешанный».') if process == 'code' else
+                         tr('Включи правило Chrome и выбери «Смешанный».'))
+    conditions = group['items']
     known = {(r['kind'], r['value']) for r in conditions}
-    additions = [item(kind, host, target) for kind, hosts in GEMINI_DOMAINS.items() for host in hosts
+    additions = [item(kind, host, target) for kind, hosts in domains.items() for host in hosts
                  if (kind, host) not in known]
     conditions.extend(additions)
-    return chrome, len(additions)
+    return group, len(additions)
 
 
 def any_application(items=None, on=True):

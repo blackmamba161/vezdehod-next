@@ -5,7 +5,7 @@
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.18~next5 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
+  **0.3.18~next7 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
@@ -14,7 +14,7 @@
 
 [Servers](docs/screenshots/servers.png) · [Rules](docs/screenshots/rules.png) · [Settings gallery](#settings) · [Troubleshooting](#check-a-live-route)
 
-*These are GTK 4 screenshots of 0.3.18~next5. Profiles, IP addresses, timings, traffic and journal entries are examples, not measurements of a public VPN service.*
+*Journal screenshots show GTK 4 in next7; other screens show next5. Profiles, IP addresses, timings, traffic and journal entries are examples, not measurements of a public VPN service.*
 
 ## Choose how to connect
 
@@ -33,10 +33,10 @@ Use **Ubuntu 26.04 amd64** with GTK 4.16 or later. System VPN mode also needs a 
 
 1. [Build the current source](#build-from-source), or download **vezdehod-next-linux-amd64** from a successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). Check the revision. GitHub requires sign-in for CI artifacts.
 2. If upgrading, choose **Quit** in the tray. Closing the window normally just hides it. Quitting disconnects the VPN; the installed update takes effect on the next launch.
-3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next5_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
+3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next7_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
 
    ```sh
-   sudo apt install './vezdehod-next_0.3.18~next5_amd64.deb'
+   sudo apt install './vezdehod-next_0.3.18~next7_amd64.deb'
    ```
 
 4. Open **Vezdehod Next** from the desktop menu or run `vezdehod-next`. Choose **Servers → Add subscription**, paste a trusted HTTPS link and select a server.
@@ -55,7 +55,7 @@ Select a screenshot to open it at full size. Use the search field in Settings to
 | [Protection](docs/screenshots/security.png) | Configure leak protection, IPv6, health checks and recovery thresholds. |
 | [Servers](docs/screenshots/server-settings.png) | Assign a backup, remember a server for Wi-Fi and schedule subscription updates. |
 | [Filters](docs/screenshots/protection.png) | Search the domain library, add lists and manage exceptions. |
-| [Diagnostics](docs/screenshots/diagnostics.png) | Check routes and HTTPS, measure download speed and inspect the event log. |
+| [Diagnostics](docs/screenshots/diagnostics.png) | Check routes and HTTPS, measure download speed and open the Journal. |
 | [View & language](docs/screenshots/appearance.png) | Change the illustration, theme, language, tray, sidebar and notifications. |
 
 Reconnect after changing network settings or rules. Changing the theme or language does not interrupt the connection.
@@ -123,12 +123,16 @@ New installations use Google with Cloudflare as backup over DoH. Older DNS selec
 
 ### Check a live route
 
-![Diagnostics: example VPN exit, network checks and route events for Chrome and Firefox](docs/screenshots/diagnostics.png)
+![Journal with VPN and direct traffic in the same Chrome process](docs/screenshots/journal.png)
 
-1. Connect in TUN mode. Open **Settings → Diagnostics → Event log** and enable **Log app routes**. Recording is off by default.
-2. Open a new connection to the site, then search the log for the domain or process. A row shows the time, application, available hostname, TCP or UDP, selected route and rule number when available. It records a decision, not an HTTP response or proof of a successful connection.
+1. Connect in TUN mode. Open **Journal → Live** to see which processes are transferring data. **Stable order** keeps existing rows in place and appends new processes. Finished transfers remain visible unless **Active** is checked. For a live ranking, sort by speed, download, upload, volume or open connections. Filter by process or PID, route and TCP/UDP. Expand a row to compare both routes for the same process. No destination logging is needed.
+2. For a specific site, enable **Log destinations** (off by default), then open a **new connection**. Choose **Connections** or **Process connections** and search by hostname, IP or process. Expand the row for the address, port and speeds. The route and rule number, when known, describe a routing decision, not a successful HTTP response.
 3. Compare it with **Rules → Check route**. A browser can reuse an existing connection, use its own encrypted DNS or hide a hostname. Next can use a matching DNS address and advertised ECH public name as a hint for VPN or block decisions, but cannot always identify a site on a shared address. A VPN flag in the sidebar alone does not establish a specific site's route.
-4. **Clear** removes current entries. Turning off route logging erases the connection history. The last 128 routing decisions stay in memory only and are excluded from **Copy report without IPs or links**. Avoid sharing screenshots of live logs.
+4. **Events** shows client status and recovery checks. **Pause** freezes the view, not traffic or logging. **Clear** removes events and connection history, not byte totals. Turning off destination logging erases the history. Only the last 128 decisions are held in memory; destinations are excluded from **Copy report without IPs or links**.
+
+**Codex and VS Code.** A process rule for `codex` does not match requests made by the editor itself. For the latter, use **Rules → Presets → ChatGPT / Codex · VS Code → VPN** and reconnect. This adds `chatgpt.com` and `openai.com` (including subdomains) to a mixed VS Code rule, preserving existing conditions. The first matching rule still wins. The Journal labels traffic handled by these rules **ChatGPT / Codex**, with VS Code and its PID underneath. This identifies the service rule, not a particular extension or conversation. The service label is available without destination logging. If the hostname is hidden and no protected rule matches, the editor's fallback applies.
+
+[See example connections](docs/screenshots/connections.png). Speeds and totals measure TCP/UDP payload handled by the TUN router, not all device traffic. They exclude intercepted DNS, rejected data and protocol overhead, so they can differ from sidebar counters. Totals reset when the router restarts. Process discovery can fail; unidentified traffic is grouped separately. Per-process monitoring is unavailable in SOCKS5 mode.
 
 **Check IP** refreshes the exit address. **Measure download** fetches 4 MiB from Cloudflare through the active profile only when requested.
 

@@ -19,7 +19,7 @@ class AppearanceTests(unittest.TestCase):
         self.addCleanup(i18n.set_language, i18n.language)
 
     def test_catalog(self):
-        for module in ('app', 'views', 'tray', 'routes', 'engine', 'profiles', 'tunnel'):
+        for module in ('app', 'views', 'tray', 'routes', 'engine', 'profiles', 'tunnel', 'journal'):
             tree = ast.parse((app.ROOT / (module + '.py')).read_text())
             for call in ast.walk(tree):
                 if isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'tr':
@@ -98,26 +98,36 @@ class AppearanceTests(unittest.TestCase):
             window = app.Window(gtk)
             try:
                 window.log_event('Ready')
-                window.route_events = [dict(time=123, process='chrome', network='tcp', domain='private.test', route='vpn', rule=1),
-                                       dict(time=124, process='mail', network='udp', domain='mail.test', route='direct', rule=None)]
-                window.draw_journal()
-                deck = window.settings.get_child().get_last_child().get_first_child().get_next_sibling()
-                panel = deck.get_child_by_name('diagnostics').get_child().get_child().get_last_child()
-                _, _, tools, scroll, actions = list(panel)
-                rows = scroll.get_child().get_child()
-                self.assertEqual(len(list(rows)), 3)
-                tools.get_first_child().set_text('private.test')
-                tools.get_first_child().emit('search-changed')
-                self.assertEqual(len(list(rows)), 1)
-                self.assertEqual(list(rows.get_first_child())[1].get_text(), 'chrome')
-                self.assertIn('№2', rows.get_first_child().get_last_child().get_text())
-                with patch.object(window, 'get_clipboard') as clipboard:
-                    actions.get_last_child().emit('clicked')
-                    report = clipboard.return_value.set.call_args.args[0]
-                    self.assertIn('Ready', report)
-                    self.assertNotIn('private.test', report)
-                window.clear_journal()
-                self.assertFalse(window.events or window.route_events)
+                journal = window.journal
+                self.assertIs(window.stack.get_child_by_name('journal'), journal.page)
+                window.stack.set_visible_child_name('journal')
+                journal.tabs[2].set_active(True)
+                with patch.object(journal.page, 'get_mapped', return_value=True):
+                    journal.refresh()
+                    self.assertIn('Ready', journal.rows.get_first_child().get_last_child().get_text())
+                    journal.tabs[1].set_active(True)
+                    journal.router = Mock()
+                    with patch.object(window.worker, 'submit'):
+                        journal.record.set_active(True)
+                    journal.flows = [dict(id=1, time=123, process='chrome', pid=17, network='tcp', domain='private.test',
+                                          route='vpn', rule=1, address='192.0.2.1', port=443, active=1,
+                                          down=45, up=12, down_rate=45, up_rate=12)]
+                    journal.search.set_text('private.test')
+                    journal.search.emit('search-changed')
+                    self.assertIn((1, 1), journal.cache)
+                    journal.route.set_selected(2)
+                    self.assertNotIn((1, 1), journal.cache)
+                    journal.route.set_selected(1)
+                    self.assertIn((1, 1), journal.cache)
+                    deck = window.settings.get_child().get_last_child().get_first_child().get_next_sibling()
+                    panel = deck.get_child_by_name('diagnostics').get_child().get_child().get_last_child()
+                    with patch.object(window, 'get_clipboard') as clipboard:
+                        panel.get_last_child().get_last_child().emit('clicked')
+                        report = clipboard.return_value.set.call_args.args[0]
+                        self.assertIn('Ready', report)
+                        self.assertNotIn('private.test', report)
+                    window.clear_journal()
+                    self.assertFalse(window.events or journal.flows)
             finally:
                 window.exiting = True
                 window.destroy()

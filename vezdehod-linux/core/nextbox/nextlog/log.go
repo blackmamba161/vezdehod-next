@@ -4,20 +4,18 @@ package nextlog
 import (
 	"encoding/json"
 	"net/netip"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/sagernet/sing-box/adapter"
 )
 
 const capacity = 64
 
 type config struct {
-	Route   []int `json:"route"`
-	DNS     []int `json:"dns"`
-	Enabled bool  `json:"enabled"`
+	Services map[int]string `json:"services"`
+	Route    []int          `json:"route"`
+	DNS      []int          `json:"dns"`
+	Enabled  bool           `json:"enabled"`
 }
 
 type Event struct {
@@ -45,6 +43,8 @@ func Configure(value string) error {
 	defer state.Unlock()
 	state.route, state.dns = indices(options.Route), indices(options.DNS)
 	state.enabled = options.Enabled
+	// Configured once, before the router starts accepting connections.
+	services = options.Services
 	return nil
 }
 
@@ -95,65 +95,6 @@ func Snapshot() []Event {
 	result := make([]Event, state.length)
 	for i := range result {
 		result[i] = state.events[(state.next-1-i+capacity)%capacity]
-	}
-	return result
-}
-
-type Decision struct {
-	Time    int64  `json:"time"`
-	Process string `json:"process"`
-	Domain  string `json:"domain"`
-	Network string `json:"network"`
-	Route   string `json:"route"`
-	Index   int    `json:"index"`
-}
-
-var journal struct {
-	sync.Mutex
-	enabled      bool
-	entries      [128]Decision
-	next, length int
-}
-
-func SetJournal(enabled bool) {
-	journal.Lock()
-	defer journal.Unlock()
-	journal.enabled = enabled
-	clear(journal.entries[:])
-	journal.next, journal.length = 0, 0
-}
-
-func Route(metadata *adapter.InboundContext, index int, target string) {
-	journal.Lock()
-	defer journal.Unlock()
-	if !journal.enabled {
-		return
-	}
-	name := ""
-	if info := metadata.ProcessInfo; info != nil && info.ProcessPath != "" {
-		name = filepath.Base(info.ProcessPath)
-	}
-	domain := strings.TrimSuffix(strings.ToLower(metadata.Domain), ".")
-	if len(domain) > 253 || strings.Trim(domain, "abcdefghijklmnopqrstuvwxyz0123456789-_.") != "" {
-		domain = ""
-	}
-	if _, err := netip.ParseAddr(domain); err == nil {
-		domain = ""
-	}
-	if strings.HasPrefix(target, "server-") {
-		target = "server"
-	}
-	journal.entries[journal.next] = Decision{time.Now().Unix(), name, domain, metadata.Network, target, index}
-	journal.next = (journal.next + 1) % len(journal.entries)
-	journal.length = min(journal.length+1, len(journal.entries))
-}
-
-func Decisions() []Decision {
-	journal.Lock()
-	defer journal.Unlock()
-	result := make([]Decision, journal.length)
-	for i := range result {
-		result[i] = journal.entries[(journal.next-1-i+len(journal.entries))%len(journal.entries)]
 	}
 	return result
 }

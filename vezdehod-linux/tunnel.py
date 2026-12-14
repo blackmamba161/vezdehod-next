@@ -206,6 +206,12 @@ def configuration(prefs, interface, port, secret, local=(), extra=None, hit_map=
             for match, target in conditions([item]):
                 if hit_map is not None:
                     hit_map[str(len(rules))] = index
+                if filter_rules is not None and item['kind'] == 'process' and item['target'] == 'mixed':
+                    apps = match.get('process_name', []) + match.get('process_path', [])
+                    hosts = match.get('domain_suffix', []) + match.get('domain', [])
+                    if (any(Path(app).name in ('code', 'code-insiders') for app in apps) and
+                            any(h == d or h.endswith('.' + d) for h in hosts for d in routes.CODEX_DOMAINS)):
+                        filter_rules.setdefault('services', {})[len(rules)] = routes.CODEX_SERVICE
                 add(match, target)
         unknown = policy.get('unknown', 'vpn' if default == 'direct' else 'default')
         if unknown != 'default' and unknown != default:
@@ -235,12 +241,18 @@ class Router:
         self.lock = threading.Lock()
         self.channel, child = socket.socketpair()
         self.channel.settimeout(14)
-        with child:
+        self.monitor_lock = threading.Lock()
+        self.monitor, monitor_child = socket.socketpair()
+        self.monitor.settimeout(4)
+        with child, monitor_child:
             self.proc = subprocess.Popen(['/usr/bin/setpriv', '--pdeathsig', 'TERM', str(BOX)],
                                          env={'VZ_TUN_FD': str(tun_fd), 'PATH': '/usr/bin:/bin',
+                                              'VZ_MONITOR_FD': str(monitor_child.fileno()),
                                               'VZ_FILTER_LOG': json.dumps(filter_rules or {})},
-                                         stdin=child, stdout=child, stderr=subprocess.DEVNULL, pass_fds=(tun_fd,))
+                                         stdin=child, stdout=child, stderr=subprocess.DEVNULL,
+                                         pass_fds=(tun_fd, monitor_child.fileno()))
         self.stream = self.channel.makefile('rb')
+        self.samples = self.monitor.makefile('rb')
         try:
             self.channel.sendall(json.dumps(config).encode() + b'\n')
             if self.stream.readline(128) != b'ready\n':
@@ -273,6 +285,14 @@ class Router:
             self.channel.sendall(b'journal\n')
             return json.loads(self.stream.readline(384 * 1024))
 
+    def traffic(self):
+        with self.monitor_lock:
+            self.monitor.sendall(b'traffic\n')
+            line = self.samples.readline(4 * 1024 * 1024)
+            if not line.endswith(b'\n'):
+                raise Problem(tr('Не удалось получить статистику маршрутизатора.'))
+            return json.loads(line)
+
     def set_journal(self, enabled):
         with self.lock:
             self.channel.sendall(b'journal-on\n' if enabled else b'journal-off\n')
@@ -294,3 +314,5 @@ class Router:
             self.proc.wait()
         self.stream.close()
         self.channel.close()
+        self.samples.close()
+        self.monitor.close()

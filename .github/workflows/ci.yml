@@ -68,8 +68,10 @@ jobs:
           cmp vezdehod-linux/core/nextbox/linux.patch "$dest/usr/share/doc/vezdehod-next/core/nextbox/linux.patch"
           cmp vezdehod-linux/core/nextbox/filter-log.patch "$dest/usr/share/doc/vezdehod-next/core/nextbox/filter-log.patch"
           cmp vezdehod-linux/core/nextbox/nextlog/log.go "$dest/usr/share/doc/vezdehod-next/core/nextbox/nextlog/log.go"
+          cmp vezdehod-linux/core/nextbox/nextlog/traffic.go "$dest/usr/share/doc/vezdehod-next/core/nextbox/nextlog/traffic.go"
+          cmp vezdehod-linux/core/nextbox/traffic.patch "$dest/usr/share/doc/vezdehod-next/core/nextbox/traffic.patch"
           test -x "$lib/tun-helper"
-          for file in app.py profiles.py routes.py engine.py tunnel.py tray.py views.py chart.py i18n.py style.css; do
+          for file in app.py profiles.py routes.py engine.py tunnel.py tray.py views.py journal.py chart.py i18n.py style.css; do
             cmp "vezdehod-linux/$file" "$lib/$file"
           done
           diff -qr vezdehod-linux/assets "$lib/assets"

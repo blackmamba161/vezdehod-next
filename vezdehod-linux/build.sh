@@ -9,7 +9,7 @@ doc=$stage/usr/share/doc/vezdehod-next
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$lib/bin" "$doc"
 cat > "$stage/DEBIAN/control" <<'CONTROL'
 Package: vezdehod-next
-Version: 0.3.18~next5
+Version: 0.3.18~next7
 Section: net
 Priority: optional
 Architecture: amd64
@@ -19,7 +19,7 @@ Description: Independent Vezdehod GTK client for Linux with sing-box and Xray-co
 CONTROL
 sha256sum -c <<'CHECKSUMS'
 e1b391804e153417648e22c511d95f09d5b2b14b8d8e2a859da43772a36edc53  bin/xray
-9290f1d52a896f0e52cdca472d29ded31e0a2ec0cf3d4e7388717a4f2f9cd213  bin/nextbox
+beb8077d37377fee28656c7fe2817fac15c19c148139b3ab714ea23cfce737dd  bin/nextbox
 bf5a411e3fd582f4b87c74614a087cfb8518eb9a1b0e52b02ea702cfdabfbe78  core/nextbox/sing-box-1.12.25.zip
 283119b5c7679d3cc9a750e1b6da693ecfd42e5d5036b57f0c2d0505f76e36f4  bin/geoip.dat
 daaae9760ab5e687845817967257a6e9883d42ac9c09f4b774a32bd5cb39b4d7  bin/geosite.dat
@@ -29,16 +29,17 @@ install -m 755 packaging/postinst packaging/postrm "$stage/DEBIAN/"
 install -m 644 packaging/tun.rules.in "$lib/"
 policy=local.blackmamba.vezdehod-next.policy
 install -Dm644 "packaging/$policy" "$stage/usr/share/polkit-1/actions/$policy"
-install -m 644 profiles.py engine.py tunnel.py chart.py views.py routes.py tray.py i18n.py style.css vezdehod-next.svg "$lib/"
+install -m 644 profiles.py engine.py tunnel.py chart.py views.py journal.py routes.py tray.py i18n.py style.css vezdehod-next.svg "$lib/"
 mkdir -p "$lib/assets/flags"
 install -m 644 assets/*.png assets/*.svg assets/filters.txt "$lib/assets/"
 install -m 644 assets/flags/*.png "$lib/assets/flags/"
 mkdir -p "$doc/core/nextbox"
 install -m 644 core/Xray-core-26.11.9.tar.gz core/next-linux.patch core/rebuild.sh core/next_lookup_linux_test.go "$doc/core/"
 install -m 644 core/nextbox/sing-box-1.12.25.zip core/nextbox/linux.patch core/nextbox/filter-log.patch core/nextbox/ech.patch core/nextbox/journal.patch core/nextbox/main.go \
-    core/nextbox/build.sh core/nextbox/LICENSE "$doc/core/nextbox/"
+    core/nextbox/traffic.patch core/nextbox/build.sh core/nextbox/LICENSE "$doc/core/nextbox/"
 install -Dm644 core/nextbox/ech/lookup.go "$doc/core/nextbox/ech/lookup.go"
 install -Dm644 core/nextbox/nextlog/log.go "$doc/core/nextbox/nextlog/log.go"
+install -Dm644 core/nextbox/nextlog/traffic.go "$doc/core/nextbox/nextlog/traffic.go"
 install -m 644 /usr/share/common-licenses/GPL-3 "$doc/core/nextbox/GPL-3"
 install -m 755 bin/xray bin/nextbox "$lib/bin/"
 install -m 644 bin/geoip.dat bin/geosite.dat "$lib/bin/"
@@ -50,4 +51,4 @@ install -Dm644 "$desktop" "$stage/usr/share/applications/$desktop"
 service=local.blackmamba.VezdehodNext.service
 install -Dm644 "packaging/$service" "$stage/usr/share/dbus-1/services/$service"
 chmod 755 "$stage"
-dpkg-deb --root-owner-group -Zzstd -z7 --build "$stage" '../vezdehod-next_0.3.18~next5_amd64.deb'
+dpkg-deb --root-owner-group -Zzstd -z7 --build "$stage" '../vezdehod-next_0.3.18~next7_amd64.deb'
