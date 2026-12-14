@@ -1,4 +1,5 @@
 import unittest
+from collections import deque
 from concurrent.futures import Future
 from unittest.mock import Mock, patch
 
@@ -7,7 +8,7 @@ import journal
 
 
 def usage(process='chrome', pid=42, route='vpn', network='tcp', down=0, up=0, active=1):
-    return dict(process=process, pid=pid, route=route, network=network, down=down, up=up, active=active)
+    return dict(process=process, pid=pid, started=777 if pid else 0, route=route, network=network, down=down, up=up, active=active)
 
 
 def packet(stamp, *rows, flows=()):
@@ -37,9 +38,9 @@ class TrafficTests(unittest.TestCase):
                       usage(pid=99, route='server', down=1000), usage('', 0, active=0))
         rows = journal.with_rates(data, packet(1))['usage']
         by_speed = journal.grouped_usage(rows)
-        self.assertEqual([key for key, _, _ in by_speed], [('chrome', 42), ('chrome', 99)])
+        self.assertEqual([key for key, _, _ in by_speed], [('chrome', 42, 777), ('chrome', 99, 777)])
         self.assertEqual({journal.direction(r) for r in by_speed[0][2]}, {'direct', 'vpn'})
-        self.assertEqual(journal.grouped_usage(rows, order=1)[0][0], ('chrome', 99))
+        self.assertEqual(journal.grouped_usage(rows, order=1)[0][0], ('chrome', 99, 777))
         self.assertEqual(journal.grouped_usage(rows, query='42', route='vpn')[0][1]['up'], 0)
         self.assertEqual(journal.grouped_usage(rows, protocol='udp')[0][1]['up'], 800)
         self.assertEqual(len(journal.grouped_usage(rows, route='vpn')), 2)
@@ -52,7 +53,7 @@ class TrafficTests(unittest.TestCase):
 
     @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires GTK')
     def test_drill_down_pause_and_router_change(self):
-        w = Mock(events=[], journal_version=0, journal_router=None, busy=False, exiting=False)
+        w = Mock(prefs={}, events=[], journal_version=0, journal_router=None, busy=False, exiting=False)
         w.session = app.Session()
         router = w.session.router = Mock()
         view = w.journal = journal.JournalView(w)
@@ -62,16 +63,16 @@ class TrafficTests(unittest.TestCase):
                 result = Future()
                 result.set_result(packet(step, usage(down=1024 * step), usage(route='direct', up=512 * step)))
                 view.ready(router, 0, result)
-            self.assertIn((0, ('chrome', 42)), view.cache)
-            view.toggle(('chrome', 42))
-            self.assertIn(('chrome', 42), view.expanded)
+            self.assertIn((0, ('chrome', 42, 777)), view.cache)
+            view.toggle(('chrome', 42, 777))
+            self.assertIn(('chrome', 42, 777), view.expanded)
             self.assertEqual(len(list(view.rows.get_first_child())), 2)
             view.pause.set_active(True)
             view.sample()
             w.probes.submit.assert_not_called()
-            view.connections(('chrome', 42))
+            view.connections(('chrome', 42, 777))
             self.assertEqual(view.mode, 1)
-            self.assertEqual(view.selected, ('chrome', 42))
+            self.assertEqual(view.selected, ('chrome', 42, 777))
             self.assertTrue(view.chip.get_visible())
             view.unselect()
             self.assertIsNone(view.selected)
@@ -86,7 +87,7 @@ class TrafficTests(unittest.TestCase):
 @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires GTK')
 class JournalRefreshTests(unittest.TestCase):
     def setUp(self):
-        w = self.w = Mock(events=[(1, 'first')], journal_version=0, journal_confirmed=0,
+        w = self.w = Mock(prefs={}, events=[(1, 'first')], journal_version=0, journal_confirmed=0,
                           busy=False, exiting=False, session=app.Session())
         self.router = w.session.router = w.journal_router = Mock()
         self.view = w.journal = journal.JournalView(w)
@@ -178,15 +179,15 @@ class JournalRefreshTests(unittest.TestCase):
         self.assertEqual(list(self.view.rows)[:2], first)
         show(3, dict(codex, down=10000, active=0), code, usage('another', 4, down=999999))
         self.assertEqual(list(self.view.rows)[:2], first)
-        self.assertIn((0, ('codex', 23)), self.view.cache)
+        self.assertIn((0, ('codex', 23, 777)), self.view.cache)
         self.view.live.set_active(True)
-        self.assertNotIn((0, ('codex', 23)), self.view.cache)
+        self.assertNotIn((0, ('codex', 23, 777)), self.view.cache)
 
     def test_search_distinguishes_codex_from_vs_code(self):
         data = packet(1, usage('code', 12, route='direct'), usage('codex', 23, route='vpn'))
         rows = journal.with_rates(data, None)['usage']
-        self.assertEqual([k for k, _, _ in journal.grouped_usage(rows, 'vs code')], [('code', 12)])
-        self.assertEqual([k for k, _, _ in journal.grouped_usage(rows, 'codex')], [('codex', 23)])
+        self.assertEqual([k for k, _, _ in journal.grouped_usage(rows, 'vs code')], [('code', 12, 777)])
+        self.assertEqual([k for k, _, _ in journal.grouped_usage(rows, 'codex')], [('codex', 23, 777)])
 
     def test_editor_codex_and_unrelated_traffic_share_pid_not_totals(self):
         editor = usage('code', 12, route='direct', down=1200)
@@ -197,7 +198,7 @@ class JournalRefreshTests(unittest.TestCase):
         self.assertEqual(len(self.view.cache), 2)
         self.view.search.set_text('codex')
         self.view.refresh()
-        self.assertEqual(list(self.view.cache), [(0, ('ChatGPT / Codex · VS Code', 12))])
+        self.assertEqual(list(self.view.cache), [(0, ('ChatGPT / Codex · VS Code', 12, 777))])
         self.assertEqual(self.view.rows.get_first_child().metrics[3].get_text(), journal.volume(300))
         self.view.route.set_selected(2)
         self.assertIn((0, None), self.view.cache)
@@ -219,3 +220,66 @@ class JournalRefreshTests(unittest.TestCase):
         self.assertIn('55', text)
         self.assertIn('VPN', text)
         self.assertFalse(self.view.usage)
+
+    def test_inline_destinations_pid_filter_ipv6_and_privacy(self):
+        def show(n):
+            tcp = usage(down=10*n)
+            udp = usage(network='udp', route='direct', up=20*n)
+            other = usage(pid=99)
+            flows = [dict(tcp, id=1, time=121, domain='one.test', address='192.0.2.1', port=443, index=2),
+                     dict(udp, id=2, time=122, domain='', address='2001:db8::1', port=53, index=-1),
+                     dict(other, id=3, time=123, domain='other.test', address='192.0.2.3', port=80, index=-1)]
+            result = Future()
+            result.set_result(packet(n, tcp, udp, other, flows=flows))
+            self.view.ready(self.router, 0, result)
+        self.w.session.hit_map = {'2': 4}
+        key = ('chrome', 42, 777)
+        show(1)
+        self.view.toggle(key)
+        def rows():
+            return self.view.cache[0, key][1].address_rows
+        self.assertEqual(set(rows()), {1, 2})
+        first = rows()[1]
+        self.assertEqual(first.get_first_child().get_first_child().get_text(), 'one.test')
+        self.assertEqual(first.get_first_child().get_last_child().get_text(), '192.0.2.1:443')
+        self.assertEqual(rows()[2].get_first_child().get_last_child().get_text(), '[2001:db8::1]:53')
+        self.assertEqual(list(first)[2].get_last_child().get_text(), '№5')
+        show(2)
+        self.assertIs(rows()[1], first)
+        self.assertIn(journal.rate(10), first.values[0].get_text())
+        self.view.protocol.set_selected(2)
+        self.assertEqual(set(rows()), {2})
+        self.view.protocol.set_selected(0)
+        self.view.route.set_selected(1)
+        self.assertEqual(set(rows()), {1})
+        self.view.reset_details()
+        self.assertEqual(set(rows()), {None})
+        self.assertFalse(self.view.flows or self.view.previous['connections'])
+
+    def test_retention_while_paused_removes_only_expired_data(self):
+        self.w.events = deque([(1, 'old'), (390, 'recent')])
+        self.send(1)
+        self.view.toggle(('chrome', 42, 777))
+        self.view.pause.set_active(True)
+        with patch.object(journal.time, 'time', return_value=400):
+            self.view.expire(300)
+        self.assertEqual(list(self.w.events), [(390, 'recent')])
+        self.assertEqual(self.view.paused_events, ((390, 'recent'),))
+        self.assertFalse(self.view.flows or self.view.previous['connections'])
+        self.assertEqual(self.view.usage[0]['down'], 100)
+        self.assertEqual(set(self.view.rows.get_first_child().address_rows), {None})
+
+    def test_blocked_process_survives_live_filter_and_does_not_follow_reused_pid(self):
+        rows = [dict(usage(active=0), blocked=True), dict(usage(), started=778)]
+        result = Future()
+        result.set_result(packet(1, *rows))
+        self.view.ready(self.router, 0, result)
+        self.view.live.set_active(True)
+        self.assertEqual(len(self.view.cache), 2)
+        self.view.route.set_selected(3)
+        key = ('chrome', 42, 777)
+        self.assertEqual(list(self.view.cache), [(0, key)])
+        self.view.toggle(key)
+        row = self.view.cache[0, key][1]
+        row.block_button.emit('clicked')
+        self.w.probes.submit.assert_called_once_with(self.router.block_process, 42, 777, False)

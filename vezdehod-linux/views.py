@@ -1455,6 +1455,11 @@ def settings_page(window):
     tools = section(tr('Журнал событий'), 'pulse', 'diagnostics',
                     button(tr('Открыть журнал') + '  ›', lambda: window.stack.set_visible_child_name('journal'),
                            style='rule-link'))
+    window.journal_lifetime = select(tools, 'journal_ttl', tr('Срок хранения журнала'), [
+        (0, tr('До выхода')), (300, tr('{} мин', 5)), (900, tr('{} мин', 15)),
+        (1800, tr('{} мин', 30)), (3600, tr('1 час'))], 'pulse',
+        tr('Адреса и события удаляются автоматически, даже на паузе. До 128 записей каждого типа.'),
+        default=0, store=window.set_journal_retention)
     def copy_report():
         session = window.session if window.state['mode'] == 'tun' else None
         window.get_clipboard().set(diagnostic_text(session, window.events))
@@ -1464,7 +1469,7 @@ def settings_page(window):
     controls.append(label('', expand=True))
     controls.append(button(tr('Копировать отчёт без IP и ссылок'), copy_report, style='rule-link'))
     tools.append(controls)
-    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next7   ·   Xray 26.11.9   ·   sing-box 1.12.25',
+    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next8   ·   Xray 26.11.9   ·   sing-box 1.12.25',
                                      'versions', True))
     def align_values(container, group):
         for child in container:

@@ -100,6 +100,10 @@ class AppearanceTests(unittest.TestCase):
                 window.log_event('Ready')
                 journal = window.journal
                 self.assertIs(window.stack.get_child_by_name('journal'), journal.page)
+                window.journal_lifetime.set_selected(2)
+                self.assertEqual(views.preferences()['journal_ttl'], 900)
+                window.journal_lifetime.set_selected(0)
+                self.assertEqual(views.preferences()['journal_ttl'], 0)
                 window.stack.set_visible_child_name('journal')
                 journal.tabs[2].set_active(True)
                 with patch.object(journal.page, 'get_mapped', return_value=True):
@@ -126,7 +130,8 @@ class AppearanceTests(unittest.TestCase):
                         report = clipboard.return_value.set.call_args.args[0]
                         self.assertIn('Ready', report)
                         self.assertNotIn('private.test', report)
-                    window.clear_journal()
+                    self.assertTrue(journal.clear.get_label())
+                    journal.clear.emit('clicked')
                     self.assertFalse(window.events or journal.flows)
             finally:
                 window.exiting = True

@@ -58,25 +58,37 @@
  }
 --- a/route/route.go
 +++ b/route/route.go
-@@ -144,7 +144,9 @@
- 	if selectedRule == nil {
- 		decisionIndex = -1
- 	}
+@@ -140,0 +141,9 @@
++	if selectedRule == nil {
++		decisionIndex = -1
++	}
++	upload, download, done := nextlog.Track(&metadata, decisionIndex, selectedOutbound.Tag(), conn.Close)
++	if done == nil {
++		Rejections.Add(1)
++		buf.ReleaseMulti(buffers)
++		return net.ErrClosed
++	}
+@@ -144,4 +153,2 @@
+-	if selectedRule == nil {
+-		decisionIndex = -1
+-	}
 -	nextlog.Route(&metadata, decisionIndex, selectedOutbound.Tag())
-+	upload, download, done := nextlog.Track(&metadata, decisionIndex, selectedOutbound.Tag())
 +	conn = bufio.NewInt64CounterConn(conn, upload, download)
 +	onClose = N.AppendClose(onClose, done)
- 	if selectedOutbound.Tag() == "direct" {
- 		DirectCount.Add(1)
- 	} else {
-@@ -266,7 +268,9 @@
- 	if selectedRule == nil {
- 		decisionIndex = -1
- 	}
+@@ -261,0 +269,9 @@
++	if selectedRule == nil {
++		decisionIndex = -1
++	}
++	upload, download, done := nextlog.Track(&metadata, decisionIndex, selectedOutbound.Tag(), conn.Close)
++	if done == nil {
++		Rejections.Add(1)
++		N.ReleaseMultiPacketBuffer(packetBuffers)
++		return net.ErrClosed
++	}
+@@ -266,4 +282,2 @@
+-	if selectedRule == nil {
+-		decisionIndex = -1
+-	}
 -	nextlog.Route(&metadata, decisionIndex, selectedOutbound.Tag())
-+	upload, download, done := nextlog.Track(&metadata, decisionIndex, selectedOutbound.Tag())
 +	conn = bufio.NewInt64CounterPacketConn(conn, upload, nil, download, nil)
 +	onClose = N.AppendClose(onClose, done)
- 	if selectedOutbound.Tag() == "direct" {
- 		DirectCount.Add(1)
- 	} else {

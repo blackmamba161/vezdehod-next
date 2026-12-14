@@ -293,7 +293,22 @@ class Router:
                 raise Problem(tr('Не удалось получить статистику маршрутизатора.'))
             return json.loads(line)
 
-    def set_journal(self, enabled):
+    def block_process(self, pid, started, blocked):
+        action = 'block' if blocked else 'allow'
+        with self.monitor_lock:
+            self.monitor.sendall(f'{action} {pid} {started}\n'.encode())
+            if self.samples.readline(16) != b'ok\n':
+                raise Problem(tr('Процесс завершился или его PID изменился.'))
+
+    def set_retention(self, seconds):
+        with self.lock:
+            self.channel.sendall(f'journal-ttl {seconds}\n'.encode())
+            if self.stream.readline(16) != b'ok\n':
+                raise Problem(tr('Не удалось изменить журнал соединений.'))
+
+    def set_journal(self, enabled, seconds=0):
+        if enabled:
+            self.set_retention(seconds)
         with self.lock:
             self.channel.sendall(b'journal-on\n' if enabled else b'journal-off\n')
             if self.stream.readline(16) != b'ok\n':

@@ -202,6 +202,14 @@ button.filter.chosen {color:var(--pink);background:var(--select);}
 .traffic-row .heading {font-size:13px;}
 .traffic-row .route-badge,.traffic-detail .route-badge {padding:2px 6px;min-height:19px;font-size:11px;}
 .traffic-detail {background:var(--group-surface);border-left:3px solid var(--iris);padding:10px 15px 9px 28px;}
+.journal-page button.journal-clear {margin-left:7px;padding:4px 10px;font-size:12px;color:var(--pink);}
+.destination-row {min-height:53px;border-bottom:1px solid var(--line);}
+.destination-row > box {margin-top:5px;margin-bottom:5px;}
+.traffic-detail expander title {font-size:12px;color:var(--sub);padding:3px 0;}
+.traffic-detail button.process-block,.traffic-detail button.process-allow {font-size:12px;padding:3px 8px;min-height:22px;}
+.traffic-detail button.process-block {color:var(--hot);background:var(--block-badge);}
+.traffic-detail button.process-allow {color:var(--direct-ink);background:var(--direct-badge);}
+.traffic-detail button.process-block:hover,.traffic-detail button.process-allow:hover {box-shadow:inset 0 0 0 1px currentColor;}
 .traffic-detail button.mini {color:var(--iris);padding:2px 0;}
 .journal-hint,.traffic-empty {color:var(--muted);font-size:12px;margin:10px 2px 0;}
 .traffic-empty {margin:52px 18px;font-size:14px;}

@@ -641,12 +641,21 @@ class Window(Gtk.ApplicationWindow):
         # Feed this only fixed status strings, never profile names or endpoints.
         self.events.append((time.time(), message))
 
-    def set_journal(self, enabled):
+    def set_journal_retention(self, seconds):
+        self.journal.expire(self.prefs.get('journal_ttl', 0))
+        self.prefs['journal_ttl'] = seconds
+        self.journal.expire(seconds)
+        if self.journal_router:
+            self.set_journal(True, keep=True)
+        self.persist()
+
+    def set_journal(self, enabled, keep=False):
         router = self.session.router if self.session else None
         self.journal_version += 1
         version = self.journal_version
         self.journal_router = router if enabled else None
-        self.journal.reset_details()
+        if not keep:
+            self.journal.reset_details()
         if not router:
             return
         def finish(result):
@@ -661,7 +670,10 @@ class Window(Gtk.ApplicationWindow):
                 self.log_event(tr('Не удалось изменить журнал соединений.'))
                 self.journal.refresh()
             self.journal.sample()
-        self.worker.submit(router.set_journal, enabled).add_done_callback(lambda f: GLib.idle_add(finish, f))
+        seconds = self.prefs.get('journal_ttl', 0)
+        job = (self.worker.submit(router.set_retention, seconds) if keep else
+               self.worker.submit(router.set_journal, enabled, seconds))
+        job.add_done_callback(lambda f: GLib.idle_add(finish, f))
 
     def clear_journal(self):
         self.events.clear()
@@ -1487,6 +1499,8 @@ class Window(Gtk.ApplicationWindow):
         self.stats_pending.add_done_callback(lambda future: GLib.idle_add(finish, future))
 
     def tick(self):
+        if self.prefs.get('journal_ttl'):
+            self.journal.expire(self.prefs['journal_ttl'])
         if not self.busy and self.next_expiry and time.time() >= self.next_expiry:
             self.update_summary()
             if not self.prefs['show_offline']:

@@ -198,6 +198,54 @@ def browser_route(name):
         return sock.recv(128).split(b':', 1)[0]
 
 
+def process_block(router):
+    pid = os.getpid()
+    stamp = next(r['started'] for r in router.traffic()['usage'] if r['pid'] == pid)
+    assert stamp > 0
+    try:
+        router.block_process(pid, stamp + 1, True)
+    except engine.Problem:
+        pass
+    else:
+        raise AssertionError('Accepted a stale process identity')
+    with socket.create_connection((HOST, PORT), timeout=3) as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+        udp.settimeout(2)
+        udp.connect((HOST, PORT))
+        tcp.sendall(b'stream')
+        assert tcp.recv(128) == b'vpn:stream'
+        udp.send(b'ok')
+        assert udp.recv(128) == b'vpn:ok'
+        router.block_process(pid, stamp, True)
+        assert all(r['blocked'] for r in router.traffic()['usage'] if r['pid'] == pid)
+        try:
+            assert not tcp.recv(128), 'Old TCP still passing data'
+        except ConnectionResetError:
+            pass
+        def no_answer(sock):
+            sock.settimeout(.75)
+            try:
+                sock.send(b'ok')
+                assert not sock.recv(128), 'Blocked socket still passing data'
+            except (TimeoutError, ConnectionError):
+                pass
+        no_answer(udp)
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with socket.socket(type=kind) as other:
+                other.settimeout(2)
+                other.connect((HOST, PORT))
+                no_answer(other)
+        assert {r['network'] for r in router.journal() if r['pid'] == pid and r['route'] == 'block'} == {'tcp', 'udp'}
+        subprocess.run([sys.executable, '-B', '-c', 'from test_tun_namespace import echo; echo()'], timeout=6, check=True)
+        direct()
+        router.set_journal(False)
+        assert any(r['blocked'] for r in router.traffic()['usage'] if r['pid'] == pid)
+        router.block_process(pid, stamp, False)
+        assert not any(r['blocked'] for r in router.traffic()['usage'])
+    echo()
+    echo(kind=socket.SOCK_DGRAM)
+    print('PID block: rejected stale identity, stopped live and new TCP/UDP, same-name sibling unaffected, unblock restored traffic')
+
+
 def scenarios(port, udp):
     node = {'id': 'vpn', 'config': {'outbounds': [{'tag': 'vpn', 'protocol': 'socks', 'settings': {
         'servers': [{'address': '127.0.0.1', 'port': port}]}}]}}
@@ -247,7 +295,18 @@ def scenarios(port, udp):
             while session.router.traffic()['connections'][0]['active']:
                 assert time.monotonic() < deadline, 'Closed TCP flow still active'
                 time.sleep(.02)
-            session.router.set_journal(False)
+            session.router.set_retention(1)
+            deadline = time.monotonic() + 3
+            while session.router.journal():
+                assert time.monotonic() < deadline, 'Connection history did not expire'
+                time.sleep(.05)
+            session.router.set_retention(0)
+            assert not session.router.traffic()['connections']
+            assert any(r['up'] >= 65536 for r in session.router.traffic()['usage'])
+            echo()
+            assert session.router.journal(), 'Recording must continue after expiration'
+            process_block(session.router)
+            print('Journal retention: expired addresses cannot return, traffic totals and recording preserved')
             print('Live connection: open/closed state and 64 KiB in each direction verified')
             dns('selected', '192.0.2.9')
             assert session.router.report()['fallbacks'] == 1

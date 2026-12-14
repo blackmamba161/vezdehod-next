@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -95,7 +96,18 @@ func monitor(file *os.File) {
 	input := bufio.NewScanner(file)
 	for input.Scan() {
 		if input.Text() != "traffic" {
-			return
+			var action string
+			var id nextlog.Identity
+			_, err := fmt.Sscan(input.Text(), &action, &id.PID, &id.Started)
+			if err != nil || (action != "block" && action != "allow") {
+				return
+			}
+			if nextlog.SetBlocked(id, action == "block") {
+				fmt.Fprintln(file, "ok")
+			} else {
+				fmt.Fprintln(file, "error")
+			}
+			continue
 		}
 		data := map[string]any{"time": nextlog.SampleTime(), "usage": nextlog.Traffic(), "connections": nextlog.Decisions()}
 		line, err := json.Marshal(data)
@@ -161,6 +173,16 @@ func run() error {
 		}
 		if command == "filter-log-on\n" || command == "filter-log-off\n" {
 			nextlog.Enable(command == "filter-log-on\n")
+			fmt.Println("ok")
+			continue
+		}
+		if value, ok := strings.CutPrefix(command, "journal-ttl "); ok {
+			seconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 32)
+			if err != nil || seconds < 0 {
+				fmt.Println("error")
+				continue
+			}
+			nextlog.SetRetention(seconds)
 			fmt.Println("ok")
 			continue
 		}

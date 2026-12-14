@@ -5,7 +5,7 @@
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.18~next7 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
+  **0.3.18~next8 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
@@ -14,7 +14,7 @@
 
 [Servers](docs/screenshots/servers.png) · [Rules](docs/screenshots/rules.png) · [Settings gallery](#settings) · [Troubleshooting](#check-a-live-route)
 
-*Journal screenshots show GTK 4 in next7; other screens show next5. Profiles, IP addresses, timings, traffic and journal entries are examples, not measurements of a public VPN service.*
+*Journal screenshots show GTK 4 in next8; other screens show next5. Profiles, IP addresses, timings, traffic and journal entries are examples, not measurements of a public VPN service.*
 
 ## Choose how to connect
 
@@ -33,10 +33,10 @@ Use **Ubuntu 26.04 amd64** with GTK 4.16 or later. System VPN mode also needs a 
 
 1. [Build the current source](#build-from-source), or download **vezdehod-next-linux-amd64** from a successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). Check the revision. GitHub requires sign-in for CI artifacts.
 2. If upgrading, choose **Quit** in the tray. Closing the window normally just hides it. Quitting disconnects the VPN; the installed update takes effect on the next launch.
-3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next7_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
+3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next8_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
 
    ```sh
-   sudo apt install './vezdehod-next_0.3.18~next7_amd64.deb'
+   sudo apt install './vezdehod-next_0.3.18~next8_amd64.deb'
    ```
 
 4. Open **Vezdehod Next** from the desktop menu or run `vezdehod-next`. Choose **Servers → Add subscription**, paste a trusted HTTPS link and select a server.
@@ -126,9 +126,11 @@ New installations use Google with Cloudflare as backup over DoH. Older DNS selec
 ![Journal with VPN and direct traffic in the same Chrome process](docs/screenshots/journal.png)
 
 1. Connect in TUN mode. Open **Journal → Live** to see which processes are transferring data. **Stable order** keeps existing rows in place and appends new processes. Finished transfers remain visible unless **Active** is checked. For a live ranking, sort by speed, download, upload, volume or open connections. Filter by process or PID, route and TCP/UDP. Expand a row to compare both routes for the same process. No destination logging is needed.
-2. For a specific site, enable **Log destinations** (off by default), then open a **new connection**. Choose **Connections** or **Process connections** and search by hostname, IP or process. Expand the row for the address, port and speeds. The route and rule number, when known, describe a routing decision, not a successful HTTP response.
+2. For a specific site, enable **Log destinations** (off by default), then open a **new connection**. Expand a process on **Live** to see the available domain, IP and port, time, protocol, state, route, speeds and volumes. Select an address to copy it. Use **Process connections** for the full searchable list. Old connections cannot be recovered retroactively. The route and rule number, when known, describe a routing decision, not a successful HTTP response.
 3. Compare it with **Rules → Check route**. A browser can reuse an existing connection, use its own encrypted DNS or hide a hostname. Next can use a matching DNS address and advertised ECH public name as a hint for VPN or block decisions, but cannot always identify a site on a shared address. A VPN flag in the sidebar alone does not establish a specific site's route.
-4. **Events** shows client status and recovery checks. **Pause** freezes the view, not traffic or logging. **Clear** removes events and connection history, not byte totals. Turning off destination logging erases the history. Only the last 128 decisions are held in memory; destinations are excluded from **Copy report without IPs or links**.
+4. **Events** shows client status and recovery checks. **Pause** freezes the view, not traffic or logging. **Clear journal** removes events and connection history, not byte totals. **Settings → Diagnostics → Journal retention** lets you expire entries after 5, 15, 30 or 60 minutes from their creation, even when paused. The default is until exit. Turning off destination logging erases the history. Only the last 128 decisions are held in memory; destinations are excluded from **Copy report without IPs or links**.
+
+**Block process** closes existing and denies new TCP/UDP flows attributed to that process instance inside TUN. It does not kill the program. All services sharing its PID are affected, including editor extensions. To undo, select the blocked filter on **Live**, expand the row and click **Unblock**. Clearing history does not remove a block. A new process instance or TUN router starts unblocked. Unidentified flows, traffic outside TUN and system DNS on behalf of applications are not covered. Use **Rules** for persistent policy.
 
 **Codex and VS Code.** A process rule for `codex` does not match requests made by the editor itself. For the latter, use **Rules → Presets → ChatGPT / Codex · VS Code → VPN** and reconnect. This adds `chatgpt.com` and `openai.com` (including subdomains) to a mixed VS Code rule, preserving existing conditions. The first matching rule still wins. The Journal labels traffic handled by these rules **ChatGPT / Codex**, with VS Code and its PID underneath. This identifies the service rule, not a particular extension or conversation. The service label is available without destination logging. If the hostname is hidden and no protected rule matches, the editor's fallback applies.
 
