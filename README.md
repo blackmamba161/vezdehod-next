@@ -1,11 +1,11 @@
 <div align="center">
   <img src="vezdehod-linux/vezdehod-next.svg" width="84" alt="Vezdehod Next logo">
   <h1>Vezdehod Next</h1>
-  <p>Choose which Linux apps and sites use the VPN and which connect directly.<br>See the route, speed and destination of each recorded connection in the live journal.<br>Native GTK 4 interface · System TUN or local SOCKS5 · Bring your own subscription.</p>
+  <p>A native GTK 4 VPN and SOCKS5 client for Linux, powered by sing-box and Xray.<br>Route apps and sites through the VPN or directly. Inspect live connections by process,<br>compare upload and download speeds, and temporarily block an app’s traffic.</p>
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.18~next8 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
+  **0.3.18~next10 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
@@ -14,7 +14,13 @@
 
 [Check a site’s route](#check-a-live-route) · [Find Codex traffic](#codex-in-vs-code) · [Block a process](#temporary-process-blocks) · [Settings gallery](#settings)
 
-*All screenshots show the Linux GTK 4 client, version 0.3.18~next8. Profiles, addresses, timings and traffic are examples. No provider account is included.*
+*All 13 screenshots in this guide show 0.3.18~next10 with demo data. You supply your own subscription.*
+
+### What changed in next10 and next9
+
+- **Compact sidebar graph.** The graph redraws at the available size instead of stretching when the window is maximized. The timer, speeds and totals stay together under the exit IP.
+- **A fresh measurement without reconnecting.** Use **Journal → Clear journal** to remove inactive rows and history and start counting from zero. Open connections keep working, process blocks stay in effect and the sidebar still shows the whole session.
+- **One Actions menu per process.** Open all connections for the selected PID or temporarily block it. App and service icons distinguish the program from the destination, and the route column names the matching rule.
 
 ## Choose how to connect
 
@@ -34,10 +40,10 @@ Use **Ubuntu 26.04 amd64** with GTK 4.16 or later. System VPN mode also needs a 
 
 1. [Build the current source](#build-from-source), or download **vezdehod-next-linux-amd64** from a successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). Check the revision. GitHub requires sign-in for CI artifacts.
 2. If upgrading, choose **Quit** in the tray. Closing the window normally just hides it. Quitting disconnects the VPN; the installed update takes effect on the next launch.
-3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next8_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
+3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next10_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
 
    ```sh
-   sudo apt install './vezdehod-next_0.3.18~next8_amd64.deb'
+   sudo apt install './vezdehod-next_0.3.18~next10_amd64.deb'
    ```
 
 4. Open **Vezdehod Next** from the desktop menu or run `vezdehod-next`. Choose **Servers → Add subscription**, paste a trusted HTTPS link and select a server.
@@ -106,6 +112,8 @@ In **Settings → Filters**, switch on **Ads and trackers**, then reconnect TUN.
 
 ![View and language: light Downhill MTB theme, desktop integration, sidebar and notifications](docs/screenshots/appearance.png)
 
+In TUN mode the sidebar plots up to 60 recent samples. The chart adapts from 38 to 120 logical pixels in height, with a consistent stroke width. Hide it in **Settings → View & language → Speed graph** without hiding the numeric totals.
+
 The language picker switches the window and tray between English, Russian, Spanish, German and Simplified Chinese. English is the default. Snowboard and Downhill MTB each have light and dark variants. The tray requires AppIndicator support from the desktop.
 
 ## TUN protection and diagnostics
@@ -128,10 +136,10 @@ In **Journal → Live**, look up an app or PID. **Stable order** keeps rows in p
 
 ![Chrome using VPN and direct routes at the same time, with two destinations and a separate ChatGPT / Codex row](docs/screenshots/journal.png)
 
-**Read the example:** Chrome sends `media.example` through the VPN and connects to `cdn.example` directly. The sidebar’s **Exit IP** belongs to the VPN check. It does not describe every connection on the machine.
+**Read the example:** Chrome sends `github.com` through the VPN and connects to `disk.yandex.ru` directly. The sidebar’s **Exit IP** belongs to the VPN check. It does not describe every connection on the machine.
 
 1. Turn on **Log destinations** (off by default), then open a **new connection**. Existing connections are not added retroactively.
-2. Expand a process to see the available hostname, IP and port, TCP/UDP, time, state, selected route, rule number when available, speeds and byte totals. Select an address to copy it. Use **Process connections** to search the recorded history.
+2. Expand a process to see the available hostname, IP and port, TCP/UDP, time, state, selected route, rule number when available, speeds and byte totals. Select an address to copy it. Use **Actions → All process connections** to search the recorded history. App and service icons come from bundled assets and local desktop icons, not remote favicon requests.
 3. Compare the result with **Rules → Check route**. Rules preview saved policy; the journal reports what the router selected. Neither proves the website responded successfully.
 
 A browser may reuse a connection, hide a hostname or use its own DNS. A matching DNS address and ECH public name can help identify a protected route, but a shared IP alone cannot identify a site. Next does not decrypt HTTPS or display URL paths.
@@ -149,20 +157,20 @@ Look for **ChatGPT / Codex** with **VS Code** and a PID underneath. This identif
 
 ### Temporary process blocks
 
-In **Journal → Live**, expand a process and choose **Block process**. Confirm to close its existing TUN connections and deny new TCP/UDP flows. To restore access, choose **All routes → Blocks**, expand the row and click **Unblock**. No VPN restart is needed.
+In **Journal → Live**, expand a process and choose **Actions → Block process**. Confirm to close its existing TUN connections and deny new TCP/UDP flows. To restore access, choose **All routes → Blocks**, expand the row and click **Actions → Unblock**. No VPN restart is needed.
 
 > [!WARNING]
 > A block affects **every service sharing that PID**, including other editor extensions. It does not quit the app or block a different process with the same name. The block ends when that process or the TUN router restarts. It does not cover unidentified traffic, traffic outside TUN or DNS sent by a system service. Use **Rules** for persistent policy.
 
 | [Unblock a process](docs/screenshots/blocked.png) | [Journal retention](docs/screenshots/diagnostics.png) |
 | --- | --- |
-| [![Temporary Firefox block with Unblock action](docs/screenshots/blocked.png)](docs/screenshots/blocked.png) | [![Diagnostics with a 15-minute retention period](docs/screenshots/diagnostics.png)](docs/screenshots/diagnostics.png) |
+| [![Temporarily blocked Firefox with the Actions menu](docs/screenshots/blocked.png)](docs/screenshots/blocked.png) | [![Diagnostics with a 15-minute retention period](docs/screenshots/diagnostics.png)](docs/screenshots/diagnostics.png) |
 
 ### Journal privacy and counters
 
-- **Pause** freezes the display, not recording or traffic. **Clear journal** removes addresses and events without clearing totals or unblocking processes. Turning off destination logging removes the connection history.
+- **Pause** freezes the display, not recording or traffic. **Clear journal** deletes addresses, events and idle process rows, and resets the journal byte totals. Live connections keep passing data. Blocks and sidebar interface counters are preserved. Turning off destination logging removes the connection history.
 - **Settings → Diagnostics → Journal retention**: choose 5, 15, 30 or 60 minutes from entry creation, or **Until exit** (default). Expiration continues when paused or on another tab. The last 128 decisions and 128 events are held in memory only. Recorded addresses are excluded from the copied diagnostic report.
-- Rates and totals measure TCP/UDP payload handled by the TUN router. They exclude intercepted DNS, rejected data and protocol overhead. They can differ from sidebar interface counters. Totals reset when the router restarts. Unidentified flows appear separately.
+- Rates and totals measure TCP/UDP payload handled by the TUN router. They exclude intercepted DNS, rejected data and protocol overhead. They can differ from sidebar interface counters. Journal totals also reset when the router restarts. Unidentified flows appear separately.
 
 **Check IP** refreshes the exit address. **Measure download** fetches 4 MiB from Cloudflare through the active profile only when requested.
 
@@ -193,7 +201,7 @@ The DEB is written to the repository root. Follow [Install](#install) from step 
 
 The build verifies both binaries, the sing-box source archive and routing data against pinned SHA-256 values. It does not rebuild the cores. See the [Xray build script](vezdehod-linux/core/rebuild.sh) and the [sing-box build script](vezdehod-linux/core/nextbox/build.sh). The reference toolchain is Go 1.27.5.
 
-For the [optional network integration test](vezdehod-linux/test_tun_namespace.py), run `/usr/bin/python3 -B test_tun_namespace.py` from `vezdehod-linux/` with user and network namespaces enabled, `/dev/net/tun`, iproute2, util-linux and Perl. It uses a synthetic provider to exercise mixed routing, PID-specific TCP/UDP blocking and unblocking, journal expiration, DNS failover and recovery without reconfiguring the host network.
+For the [optional network integration test](vezdehod-linux/test_tun_namespace.py), run `/usr/bin/python3 -B test_tun_namespace.py` from `vezdehod-linux/` with user and network namespaces enabled, `/dev/net/tun`, iproute2, util-linux and Perl. It uses a synthetic provider to exercise mixed routing, PID-specific TCP/UDP blocking and unblocking, live counter resets, journal expiration, DNS failover and recovery without reconfiguring the host network.
 
 ### Continuous integration
 
@@ -213,4 +221,4 @@ For the [optional network integration test](vezdehod-linux/test_tun_namespace.py
 
 ## Licensing
 
-[Vezdehod Next: GPLv3](vezdehod-linux/LICENSE) · [Xray-core: MPL 2.0](vezdehod-linux/Xray-core.txt) · [sing-box: GPLv3 or later](vezdehod-linux/core/nextbox/LICENSE) · [Flag artwork: MIT](vezdehod-linux/Flags-MIT.txt)
+[Vezdehod Next: GPLv3](vezdehod-linux/LICENSE) · [Xray-core: MPL 2.0](vezdehod-linux/Xray-core.txt) · [sing-box: GPLv3 or later](vezdehod-linux/core/nextbox/LICENSE) · [Flag artwork: MIT](vezdehod-linux/Flags-MIT.txt) · [Simple Icons artwork: CC0](https://simpleicons.org/)

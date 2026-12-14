@@ -95,7 +95,8 @@ func monitor(file *os.File) {
 	defer file.Close()
 	input := bufio.NewScanner(file)
 	for input.Scan() {
-		if input.Text() != "traffic" {
+		reset := input.Text() == "clear-traffic"
+		if !reset && input.Text() != "traffic" {
 			var action string
 			var id nextlog.Identity
 			_, err := fmt.Sscan(input.Text(), &action, &id.PID, &id.Started)
@@ -109,7 +110,10 @@ func monitor(file *os.File) {
 			}
 			continue
 		}
-		data := map[string]any{"time": nextlog.SampleTime(), "usage": nextlog.Traffic(), "connections": nextlog.Decisions()}
+		data := map[string]any{"time": nextlog.SampleTime(), "usage": nextlog.Traffic(reset), "connections": []nextlog.Decision{}}
+		if !reset {
+			data["connections"] = nextlog.Decisions()
+		}
 		line, err := json.Marshal(data)
 		if err != nil {
 			return

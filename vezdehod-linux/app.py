@@ -20,7 +20,7 @@ from i18n import tr
 from engine import ROOT, Session, download, download_speed, exit_ip_info, probe, release_guard, tunnel_health
 from profiles import PING_LIFETIME, Problem, best_node, display_name, load, ping_order, recent, save
 from tray import Traffic, Tray, volume, rate, proxy_counts
-from chart import gauge, texture
+from chart import TrafficChart, gauge
 from journal import JournalView
 from views import (RulesView, action_button, box, button, clickable, icon_label, label, language_dropdown,
                    page_heading, preferences, settings_page, wifi_id)
@@ -286,15 +286,11 @@ class Window(Gtk.ApplicationWindow):
         address.append(self.ip_copy)
         side.append(address)
         side.append(self.timer)
-        self.graph_slot = graph_slot = Gtk.Overlay(vexpand=True)
-        graph_slot.set_size_request(-1, 44)
-        self.graph = Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.FILL)
-        self.graph.add_css_class('graph')
-        graph_slot.add_overlay(self.graph)
+        self.graph = TrafficChart()
+        side.append(self.graph)
         self.copy_proxy = button(tr('Копировать адрес'), self.copy_address, 'edit-copy-symbolic', 'mini')
         self.copy_proxy.set_halign(Gtk.Align.CENTER)
-        graph_slot.add_overlay(self.copy_proxy)
-        side.append(graph_slot)
+        side.append(self.copy_proxy)
         self.rates = label('', 'rates')
         self.total = label('', 'total')
         side.append(self.rates)
@@ -419,7 +415,7 @@ class Window(Gtk.ApplicationWindow):
             self.add_css_class('downhill')
         else:
             self.remove_css_class('downhill')
-        self.graph.set_paintable(texture(self.traffic.history, self.prefs['light'], self.downhill))
+        self.graph.update(self.traffic.history, self.prefs['light'], self.downhill)
         self.persist()
 
     def show_speed(self, speed):
@@ -442,7 +438,7 @@ class Window(Gtk.ApplicationWindow):
         self.theme_button.set_tooltip_text(tr('Тёмная тема') if light else tr('Светлая тема'))
         self.light_switch.set_active(light)
         Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', not light)
-        self.graph.set_paintable(texture(self.traffic.history, light, self.downhill))
+        self.graph.update(self.traffic.history, light, self.downhill)
         if changed:
             save(self.prefs, 'preferences.json')
             self.update_tray()
@@ -677,11 +673,7 @@ class Window(Gtk.ApplicationWindow):
 
     def clear_journal(self):
         self.events.clear()
-        self.journal.paused_events = ()
-        if self.journal_router:
-            self.set_journal(True)
-        else:
-            self.journal.reset_details()
+        self.journal.clear_history(self.session.router if self.session else None)
 
     def log_filter_activity(self, session):
         if not self.prefs.get('filter_events'):
@@ -749,11 +741,10 @@ class Window(Gtk.ApplicationWindow):
         self.update_exit_ip(show_ip)
         self.idle_panel.set_visible(not live)
         show_stats = live and self.prefs.get('sidebar_stats', True)
-        for w in (self.timer, self.graph_slot, self.rates, self.total):
+        for w in (self.timer, self.rates, self.total):
             w.set_visible(show_stats)
-        self.graph_slot.set_visible(live and (not tun or (show_stats and self.prefs.get('sidebar_chart', True))))
+        self.graph.set_visible(show_stats and tun and self.prefs.get('sidebar_chart', True))
         self.copy_proxy.set_visible(live and not tun)
-        self.graph.set_visible(live and tun and len(self.traffic.history) >= 2)
         self.board.set_visible(live and not self.downhill)
         self.readout.set_visible(live and self.downhill)
         self.scale_ring.set_visible(live and self.downhill)
@@ -816,7 +807,7 @@ class Window(Gtk.ApplicationWindow):
             self.total.set_text(tr('По правилам') if policy['enabled'] else tr('Маршруты подписки'))
             if self.traffic.history or self.traffic.previous:
                 self.traffic = Traffic()
-                self.graph.set_paintable(texture([], self.prefs['light'], self.downhill))
+                self.graph.update([], self.prefs['light'], self.downhill)
         self.status.remove_css_class('warning')
         if live and tun and self.session.last_error and not moving:
             self.status.remove_css_class('ok')
@@ -1543,11 +1534,10 @@ class Window(Gtk.ApplicationWindow):
             self.timer.set_text(f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}')
             if self.state['mode'] == 'tun':
                 self.rates.set_text(self.traffic.sample())
-                self.graph.set_visible(len(self.traffic.history) >= 2)
                 self.total.set_text(f'↓ {volume(self.traffic.received)}          ↑ {volume(self.traffic.sent)}')
                 if self.get_visible():
                     self.show_speed(self.traffic.down)
-                    self.graph.set_paintable(texture(self.traffic.history, self.prefs['light'], self.downhill))
+                    self.graph.update(self.traffic.history, self.prefs['light'], self.downhill)
                 self.update_tray()
             elif self.get_visible() and not self.proxy_pending:
                 self.proxy_pending = True

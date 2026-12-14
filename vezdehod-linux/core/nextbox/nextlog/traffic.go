@@ -133,11 +133,15 @@ func SetBlocked(id Identity, enable bool) bool {
 func SetJournal(enabled bool) {
 	journal.Lock()
 	defer journal.Unlock()
+	journal.enabled = enabled
+	clearHistoryLocked()
+}
+
+func clearHistoryLocked() {
 	if journal.timer != nil {
 		journal.timer.Stop()
 		journal.timer = nil
 	}
-	journal.enabled = enabled
 	clear(journal.entries[:])
 	journal.next, journal.length = 0, 0
 }
@@ -304,12 +308,28 @@ func Decisions() []Decision {
 	return result
 }
 
-func Traffic() []Usage {
+func Traffic(reset bool) []Usage {
 	journal.Lock()
 	defer journal.Unlock()
+	if reset {
+		clearHistoryLocked()
+	}
 	rows := make([]Usage, 0, len(meters))
 	for key, b := range meters {
-		rows = append(rows, Usage{Owner: key, Blocked: blocked[key.Identity], Up: b.up.Load(), Down: b.down.Load(), Active: b.active})
+		row := Usage{Owner: key, Blocked: blocked[key.Identity], Active: b.active}
+		if reset {
+			// Live connections hold pointers to these atomics. Reset in place
+			// so subsequent reads and writes stay attached to the same meter.
+			if b.active == 0 && !row.Blocked {
+				delete(meters, key)
+				continue
+			}
+			b.up.Store(0)
+			b.down.Store(0)
+		} else {
+			row.Up, row.Down = b.up.Load(), b.down.Load()
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }

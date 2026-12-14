@@ -17,6 +17,10 @@ from test_client import LINK
 class AppearanceTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(i18n.set_language, i18n.language)
+        # Do not leave real system-bus callbacks queued for later GTK tests.
+        bus = patch.object(Gio, 'bus_get')
+        bus.start()
+        self.addCleanup(bus.stop)
 
     def test_catalog(self):
         for module in ('app', 'views', 'tray', 'routes', 'engine', 'profiles', 'tunnel', 'journal'):
@@ -319,6 +323,51 @@ class AppearanceTests(unittest.TestCase):
                 w.change_scene('snow')
                 self.assertTrue(w.board.get_visible())
                 self.assertFalse(w.scale_ring.get_visible())
+            finally:
+                w.session = None
+                w.exiting = True
+                w.close_request()
+                w.destroy()
+
+    @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
+    def test_sidebar_chart_stays_compact_when_resized(self):
+        gtk = app.Gtk.Application(application_id='local.blackmamba.VezdehodNext.GraphTest',
+                                  flags=Gio.ApplicationFlags.NON_UNIQUE)
+        gtk.register(None)
+        with tempfile.TemporaryDirectory() as d, patch.object(profiles, 'HOME', Path(d)), \
+             patch('views.routes.legacy', return_value=[]), patch('app.Tray'), \
+             patch.object(app.GLib, 'timeout_add_seconds'), patch.object(app.Window, 'lookup_ip'):
+            nodes = profiles.parse(LINK)[0]
+            profiles.save(dict(subscriptions=[dict(name='Demo', nodes=nodes, updated=1)],
+                               mode='tun', selected=nodes[0]['id']))
+            w = app.Window(gtk)
+            try:
+                w.session = app.Session()
+                w.session.proc = Mock()
+                w.active_index, w.active_node = 0, w.sub['nodes'][0]
+                w.active_prefs = w.prefs.copy()
+                w.traffic.history.extend([(300, 30), (1000, 80), (500, 60)])
+                w.controls()
+                side = w.get_child().get_first_child()
+                for height in (1344, 800, 1680):
+                    side.allocate(280, height, -1, None)
+                    self.assertGreaterEqual(w.graph.get_height(), 38)
+                    self.assertLessEqual(w.graph.get_height(), 120)
+                    address = w.address_bar.compute_bounds(side)[1]
+                    timer = w.timer.compute_bounds(side)[1]
+                    self.assertLessEqual(timer.get_y() - address.get_y() - address.get_height(), 20)
+                    graph = w.graph.compute_bounds(side)[1]
+                    rates = w.rates.compute_bounds(side)[1]
+                    gap = rates.get_y() - graph.get_y() - graph.get_height()
+                    self.assertTrue(0 <= gap <= 16, gap)
+                w.prefs['sidebar_chart'] = False
+                w.controls()
+                self.assertFalse(w.graph.get_visible())
+                self.assertTrue(w.rates.get_visible())
+                w.state['mode'] = 'socks'
+                w.controls()
+                self.assertTrue(w.copy_proxy.get_visible())
+                self.assertFalse(w.graph.get_visible())
             finally:
                 w.session = None
                 w.exiting = True

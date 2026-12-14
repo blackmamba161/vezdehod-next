@@ -198,6 +198,36 @@ def browser_route(name):
         return sock.recv(128).split(b':', 1)[0]
 
 
+def clear_traffic(router):
+    with socket.create_connection((HOST, PORT), timeout=3) as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+        udp.settimeout(3)
+        udp.connect((HOST, PORT))
+        tcp.sendall(b'stream')
+        assert tcp.recv(128) == b'vpn:stream'
+        udp.send(b'ok')
+        assert udp.recv(128) == b'vpn:ok'
+        deadline = time.monotonic() + 4
+        while any(r['active'] for r in router.traffic()['usage'] if r['process'] == 'perl'):
+            assert time.monotonic() < deadline, 'Direct connection still active'
+            time.sleep(.02)
+        assert router.journal()
+        cleared = router.traffic(reset=True)
+        assert not cleared['connections'] and not router.journal()
+        assert all(r['active'] and not r['up'] and not r['down'] for r in cleared['usage']), cleared
+        assert {r['network'] for r in cleared['usage'] if r['pid'] == os.getpid()} == {'tcp', 'udp'}
+        tcp.sendall(b'after')
+        assert tcp.recv(128) == b'after'
+        udp.send(b'ok')
+        assert udp.recv(128) == b'vpn:ok'
+        snapshot = router.traffic()
+        assert not any(r['process'] == 'perl' for r in snapshot['usage'])
+        measured = {r['network']: (r['up'], r['down']) for r in snapshot['usage'] if r['pid'] == os.getpid()}
+        assert measured == {'tcp': (5, 5), 'udp': (2, 6)}, measured
+        direct()
+        assert any(r['process'] == 'perl' for r in router.journal()), 'Reset disabled destination recording'
+    print('Clear: removed idle owners and history, same TCP/UDP sockets measured 5/5 and 2/6 new bytes; recording continued')
+
+
 def process_block(router):
     pid = os.getpid()
     stamp = next(r['started'] for r in router.traffic()['usage'] if r['pid'] == pid)
@@ -238,6 +268,8 @@ def process_block(router):
         subprocess.run([sys.executable, '-B', '-c', 'from test_tun_namespace import echo; echo()'], timeout=6, check=True)
         direct()
         router.set_journal(False)
+        cleared = router.traffic(reset=True)
+        assert not cleared['connections'] and all(not r['up'] and not r['down'] for r in cleared['usage'])
         assert any(r['blocked'] for r in router.traffic()['usage'] if r['pid'] == pid)
         router.block_process(pid, stamp, False)
         assert not any(r['blocked'] for r in router.traffic()['usage'])
@@ -305,6 +337,7 @@ def scenarios(port, udp):
             assert any(r['up'] >= 65536 for r in session.router.traffic()['usage'])
             echo()
             assert session.router.journal(), 'Recording must continue after expiration'
+            clear_traffic(session.router)
             process_block(session.router)
             print('Journal retention: expired addresses cannot return, traffic totals and recording preserved')
             print('Live connection: open/closed state and 64 KiB in each direction verified')

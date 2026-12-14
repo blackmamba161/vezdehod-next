@@ -240,10 +240,10 @@ class JournalRefreshTests(unittest.TestCase):
             return self.view.cache[0, key][1].address_rows
         self.assertEqual(set(rows()), {1, 2})
         first = rows()[1]
-        self.assertEqual(first.get_first_child().get_first_child().get_text(), 'one.test')
-        self.assertEqual(first.get_first_child().get_last_child().get_text(), '192.0.2.1:443')
-        self.assertEqual(rows()[2].get_first_child().get_last_child().get_text(), '[2001:db8::1]:53')
-        self.assertEqual(list(first)[2].get_last_child().get_text(), '№5')
+        self.assertEqual(first.get_first_child().get_last_child().get_first_child().get_text(), 'one.test')
+        self.assertEqual(first.get_first_child().get_last_child().get_last_child().get_text(), '192.0.2.1:443')
+        self.assertEqual(rows()[2].get_first_child().get_last_child().get_last_child().get_text(), '[2001:db8::1]:53')
+        self.assertEqual(list(first)[2].get_last_child().get_text(), journal.tr('Правило №{}', 5))
         show(2)
         self.assertIs(rows()[1], first)
         self.assertIn(journal.rate(10), first.values[0].get_text())
@@ -283,3 +283,81 @@ class JournalRefreshTests(unittest.TestCase):
         row = self.view.cache[0, key][1]
         row.block_button.emit('clicked')
         self.w.probes.submit.assert_called_once_with(self.router.block_process, 42, 777, False)
+
+    def test_clear_while_paused_resets_totals_and_prunes_idle_processes(self):
+        before = Future()
+        before.set_result(packet(1, usage(down=3000), usage('ssh', 7, active=0, up=300),
+                                 usage('ssh', 8, active=0, up=300)))
+        self.view.ready(self.router, 0, before)
+        self.view.pause.set_active(True)
+        self.w.journal_router = None
+        self.view.record.set_active(False)
+        cleared = Future()
+        cleared.set_result(packet(2, usage()))
+        self.w.probes.submit.return_value = cleared
+        with patch.object(journal.GLib, 'idle_add', side_effect=lambda fn, *args: fn(*args)):
+            app.Window.clear_journal(self.w)
+        self.w.probes.submit.assert_called_once_with(self.router.traffic, reset=True)
+        self.assertTrue(self.view.pause.get_active())
+        self.assertFalse(self.w.events or self.view.paused_events or self.view.flows)
+        self.assertEqual(list(self.view.cache), [(0, ('chrome', 42, 777))])
+        self.assertEqual(set(self.view.positions), {('chrome', 42, 777)})
+        self.assertEqual(journal.total(self.view.usage)['down'], 0)
+        self.assertEqual(journal.total(self.view.usage)['active'], 1)
+
+    def test_clear_invalidates_inflight_sample_and_counts_only_new_bytes(self):
+        self.send(1)
+        previous, cleared, after = Future(), Future(), Future()
+        self.w.probes.submit.side_effect = [previous, cleared, after]
+        with patch.object(journal.GLib, 'idle_add', side_effect=lambda fn, *args: fn(*args)):
+            self.view.sample()
+            app.Window.clear_journal(self.w)
+            self.view.sample()
+            cleared.set_result(packet(4, usage()))
+            previous.set_result(packet(3, usage('ssh', 7, down=40000), flows=[dict(usage(), id=8, index=2)]))
+            self.assertFalse(self.view.flows or self.view.previous['connections'])
+            self.assertEqual(self.view.usage[0]['down'], 0)
+            self.view.sample()
+            after.set_result(packet(6, usage(down=50)))
+        self.assertEqual(self.view.usage[0]['down_rate'], 25)
+        self.assertTrue(self.view.record.get_active())
+        self.assertNotIn((0, ('ssh', 7, 777)), self.view.cache)
+
+    def test_connections_pair_local_app_and_service_icons(self):
+        for process, domain, app_icon, site_icon in [
+                ('code', 'chatgpt.com', 'visualstudiocode', 'openai'),
+                ('chrome', 'accounts.youtube.com', 'chrome', 'youtube'),
+                ('telegram-desktop', 'api.telegram.org', 'telegram', 'telegram'),
+                ('brave', 'gemini.google.com', 'brave', 'googlegemini'),
+                ('firefox', 'cloud.mail.ru', 'firefoxbrowser', 'maildotru'),
+                ('anydesk', 'vk.com', 'anydesk', 'vk'),
+                ('codex', 'disk.yandex.ru', 'openai', 'yandex')]:
+            flow = dict(usage(process), id=1, time=1, domain=domain, address='192.0.2.1', port=443)
+            line = self.view.flow_row(flow).get_first_child().get_child()
+            for column, brand, size in [(1, app_icon, 18), (2, site_icon, 16)]:
+                icon = list(line)[column].get_first_child()
+                self.assertTrue(icon.props.file.endswith('brand-' + brand + '.svg'))
+                self.assertEqual(icon.get_pixel_size(), size)
+                self.assertIsNotNone(icon.get_paintable())
+        for host in ('', 'notchatgpt.com', 'google.com.example'):
+            icon = journal.rule_icon({'kind': 'domain', 'value': host})
+            self.assertEqual(icon.get_icon_name(), 'vz-globe-symbolic')
+
+    def test_expanded_process_has_one_actions_menu_with_scoped_history(self):
+        self.send(1)
+        key = ('chrome', 42, 777)
+        self.view.route.set_selected(1)
+        self.view.protocol.set_selected(1)
+        self.view.toggle(key)
+        header = self.view.cache[0, key][1].get_last_child().get_first_child()
+        self.assertEqual(len(list(header)), 2)
+        menu = header.get_last_child()
+        self.assertIsInstance(menu, app.Gtk.MenuButton)
+        actions = menu.get_popover().get_child()
+        self.assertEqual(actions.get_last_child().get_label(), journal.tr('Заблокировать процесс'))
+        actions.get_first_child().emit('clicked')
+        self.assertEqual(self.view.mode, 1)
+        self.assertEqual(self.view.selected, key)
+        self.assertIn((1, 1), self.view.cache)
+        self.assertEqual(self.view.route.get_selected(), 0)
+        self.assertEqual(self.view.protocol.get_selected(), 0)

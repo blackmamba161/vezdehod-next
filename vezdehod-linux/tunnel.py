@@ -285,9 +285,9 @@ class Router:
             self.channel.sendall(b'journal\n')
             return json.loads(self.stream.readline(384 * 1024))
 
-    def traffic(self):
+    def traffic(self, *, reset=False):
         with self.monitor_lock:
-            self.monitor.sendall(b'traffic\n')
+            self.monitor.sendall(b'clear-traffic\n' if reset else b'traffic\n')
             line = self.samples.readline(4 * 1024 * 1024)
             if not line.endswith(b'\n'):
                 raise Problem(tr('Не удалось получить статистику маршрутизатора.'))

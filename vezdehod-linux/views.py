@@ -66,8 +66,22 @@ APP_ICONS = {'google-chrome': 'chrome', 'google-chrome-stable': 'chrome', 'chrom
              'code': 'visualstudiocode', 'code-insiders': 'visualstudiocode',
              'msedge': 'microsoftedge', 'microsoft-edge': 'microsoftedge', 'opera': 'opera',
              'signal-desktop': 'signal', 'discord': 'discord', 'slack': 'slack',
-             'spotify': 'spotify', 'steam': 'steam'}
-SITE_ICONS = {'github.com': 'github', 'youtube.com': 'youtube', 'youtu.be': 'youtube',
+             'spotify': 'spotify', 'steam': 'steam', 'anydesk': 'anydesk', 'tailscaled': 'tailscale',
+             'tailscale': 'tailscale', 'zoom': 'zoom', 'docker': 'docker', 'dockerd': 'docker',
+             'yandex-browser': 'yandex', 'yandex-browser-stable': 'yandex', 'vk-messenger': 'vk',
+             'whatsapp': 'whatsapp'}
+SITE_ICONS = {'gemini.google.com': 'googlegemini', 'aistudio.google.com': 'googlegemini',
+              'google.com': 'google', 'google.ru': 'google', 'googleapis.com': 'google',
+              'gstatic.com': 'google', 'googleusercontent.com': 'google', 'google.co.uk': 'google',
+              'yandex.ru': 'yandex', 'yandex.com': 'yandex', 'ya.ru': 'yandex', 'yastatic.net': 'yandex',
+              'vk.com': 'vk', 'vk.ru': 'vk', 'vkvideo.ru': 'vk', 'vkuseraudio.net': 'vk',
+              'mail.ru': 'maildotru', 'ok.ru': 'odnoklassniki', 'gitlab.com': 'gitlab',
+              'posthog.com': 'posthog', 'tailscale.com': 'tailscale', 'anydesk.com': 'anydesk',
+              'docker.com': 'docker', 'docker.io': 'docker', 'cloudflare.com': 'cloudflare',
+              'whatsapp.com': 'whatsapp', 'whatsapp.net': 'whatsapp', 'zoom.us': 'zoom',
+              'twitch.tv': 'twitch', 'discord.com': 'discord', 'discord.gg': 'discord',
+              'steamcommunity.com': 'steam', 'steampowered.com': 'steam', 'spotify.com': 'spotify',
+              'signal.org': 'signal', 'slack.com': 'slack', 'brave.com': 'brave', 'github.com': 'github', 'youtube.com': 'youtube', 'youtu.be': 'youtube',
               'googlevideo.com': 'youtube', 'ytimg.com': 'youtube', 'hostinger.com': 'hostinger',
               'openai.com': 'openai', 'chatgpt.com': 'openai', 'claude.ai': 'claude',
               'oaistatic.com': 'openai', 'oaiusercontent.com': 'openai', 'oaistatsig.com': 'openai',
@@ -101,6 +115,10 @@ def rule_icon(rule):
         image = Gtk.Image.new_from_file(str(Path(__file__).parent / 'assets' / f'brand-{name}.svg'))
         if name in ('github', 'openai'):
             image.add_css_class('mono-brand')
+    elif process and exe in ('nextbox', 'vezdehod-next', 'vezdehod'):
+        image = Gtk.Image.new_from_file(str(Path(__file__).parent / 'vezdehod-next.svg'))
+    elif process and exe == 'ssh':
+        image = Gtk.Image.new_from_icon_name('utilities-terminal-symbolic')
     elif process and (icon := desktop_icons().get(exe)):
         image = Gtk.Image.new_from_gicon(icon)
     else:
@@ -1469,7 +1487,7 @@ def settings_page(window):
     controls.append(label('', expand=True))
     controls.append(button(tr('Копировать отчёт без IP и ссылок'), copy_report, style='rule-link'))
     tools.append(controls)
-    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next8   ·   Xray 26.11.9   ·   sing-box 1.12.25',
+    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next10   ·   Xray 26.11.9   ·   sing-box 1.12.25',
                                      'versions', True))
     def align_values(container, group):
         for child in container:

@@ -206,10 +206,14 @@ button.filter.chosen {color:var(--pink);background:var(--select);}
 .destination-row {min-height:53px;border-bottom:1px solid var(--line);}
 .destination-row > box {margin-top:5px;margin-bottom:5px;}
 .traffic-detail expander title {font-size:12px;color:var(--sub);padding:3px 0;}
-.traffic-detail button.process-block,.traffic-detail button.process-allow {font-size:12px;padding:3px 8px;min-height:22px;}
-.traffic-detail button.process-block {color:var(--hot);background:var(--block-badge);}
-.traffic-detail button.process-allow {color:var(--direct-ink);background:var(--direct-badge);}
-.traffic-detail button.process-block:hover,.traffic-detail button.process-allow:hover {box-shadow:inset 0 0 0 1px currentColor;}
+.destination-head {border-bottom:1px solid var(--line);padding-bottom:5px;}
+.destination-head .caption {font-size:11px;}
+menubutton.process-actions > button {color:var(--iris);background:var(--raised);border:1px solid var(--edge);padding:3px 10px;font-size:13px;}
+menubutton.process-actions > button:hover,menubutton.process-actions > button:checked {background:var(--hover);}
+.process-options button {background:transparent;border:none;box-shadow:none;padding:6px 12px;font-size:13px;}
+.process-options button:hover {background:var(--hover);}
+.process-options button.process-block {color:var(--hot);}
+.process-options button.process-allow {color:var(--direct-ink);}
 .traffic-detail button.mini {color:var(--iris);padding:2px 0;}
 .journal-hint,.traffic-empty {color:var(--muted);font-size:12px;margin:10px 2px 0;}
 .traffic-empty {margin:52px 18px;font-size:14px;}

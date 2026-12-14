@@ -147,11 +147,14 @@ def flow_state(item):
 
 
 def flow_badge(item):
-    badge = box(spacing=4)
+    badge = box(True, 2)
     badge.set_size_request(140, -1)
-    badge.append(route_badge(item['route']))
+    badge.set_valign(Gtk.Align.CENTER)
+    route = route_badge(item['route'])
+    route.set_halign(Gtk.Align.START)
+    badge.append(route)
     if item.get('rule') is not None:
-        badge.append(label(f"№{item['rule']+1}", 'muted'))
+        badge.append(cell(tr('Правило №{}', item['rule'] + 1), 140, 'muted', 0))
     return badge
 
 
@@ -160,7 +163,7 @@ class JournalView:
         self.window = window
         self.page = box(True, 0, 'main')
         self.page.add_css_class('journal-page')
-        self.router = self.pending = self.previous = None
+        self.router = self.pending = self.previous = self.clearing = None
         self.paused_events = ()
         self.usage = []
         self.flows = []
@@ -215,7 +218,7 @@ class JournalView:
         bar.append(label(tr('Запись адресов'), 'muted'))
         bar.append(self.record)
         self.clear = button(tr('Очистить журнал'), window.clear_journal, style='journal-clear')
-        self.clear.set_tooltip_text(tr('Очистить соединения и события. Объём трафика сохранится.'))
+        self.clear.set_tooltip_text(tr('Удалить историю и неактивные процессы, обнулить трафик журнала. Соединения и блокировки сохранятся.'))
         bar.append(self.clear)
         self.page.append(bar)
         tools = box(spacing=7, style='journal-tools')
@@ -308,7 +311,7 @@ class JournalView:
         else:
             self.head.append(cell(tr('Время'), 70, 'caption', 0))
             if index == 1:
-                self.head.append(cell(tr('Приложение'), 120, 'caption', 0))
+                self.head.append(cell(tr('Приложение'), 161, 'caption', 0))
                 self.head.append(label(tr('Назначение'), 'caption', True))
                 self.head.append(cell(tr('Маршрут'), 140, 'caption', 0))
                 self.head.append(cell(tr('Трафик'), 118, 'caption'))
@@ -324,6 +327,8 @@ class JournalView:
     def connections(self, key):
         self.tabs[1].set_active(True)
         self.selected = key
+        self.route.set_selected(0)
+        self.protocol.set_selected(0)
         self.chip.set_label(f"{app_title(key[0])} · PID {key[1] or '—'}   ×")
         self.chip.set_visible(True)
         self.filter_changed()
@@ -349,6 +354,37 @@ class JournalView:
         if changed or expired:
             self.refresh()
 
+    def clear_history(self, router):
+        self.pending = None
+        self.paused_events = ()
+        self.running = (None, [])
+        self.previous = None
+        self.ready_for_speed = False
+        self.selected = None
+        self.chip.set_visible(False)
+        self.reset_details()
+        if not router or router is not self.router or self.clearing:
+            return
+        self.clear.set_sensitive(False)
+        self.clearing = self.window.probes.submit(router.traffic, reset=True)
+        def finish(future):
+            if self.clearing is not future or self.window.exiting:
+                return
+            self.clearing = None
+            self.clear.set_sensitive(True)
+            try:
+                snapshot = future.result()
+            except (Problem, OSError, ValueError):
+                self.stale = True
+                self.refresh()
+                Gtk.AlertDialog(message=tr('Не удалось сбросить счётчики журнала.')).show(self.window)
+                return
+            kept = {owner(row) for row in snapshot['usage']}
+            self.positions = {key: i for i, key in enumerate(k for k in self.positions if k in kept)}
+            if self.page.get_mapped():
+                self.accept_snapshot(snapshot)
+        self.clearing.add_done_callback(lambda future: GLib.idle_add(finish, future))
+
     def reset_details(self):
         self.flows = []
         if self.previous:
@@ -360,6 +396,8 @@ class JournalView:
     def sync_router(self, router):
         if self.router is not router:
             self.router = router
+            self.clearing = None
+            self.clear.set_sensitive(True)
             self.positions.clear()
             self.block_pending.clear()
             self.running = (None, [])
@@ -379,7 +417,8 @@ class JournalView:
         self.refresh()
 
     def sample(self):
-        if self.pending or not self.router or self.pause.get_active() or not self.page.get_mapped() or self.window.exiting:
+        if (self.pending or self.clearing or not self.router or self.pause.get_active()
+                or not self.page.get_mapped() or self.window.exiting):
             return
         # The control and traffic sockets are independent. Never accept addresses
         # sampled before the router acknowledged the last clear/enable command.
@@ -417,6 +456,9 @@ class JournalView:
             snapshot['connections'] = [r for r in snapshot['connections'] if r['time'] > cutoff]
         for item in snapshot['connections']:
             item['rule'] = w.session.hit_map.get(str(item['index']))
+        self.accept_snapshot(snapshot)
+
+    def accept_snapshot(self, snapshot):
         self.running = snapshot.pop('running', (None, []))
         self.ready_for_speed = self.previous is not None
         sampled = with_rates(snapshot, self.previous)
@@ -479,6 +521,28 @@ class JournalView:
                 apply()
         dialog.choose(self.window, None, confirmed)
 
+    def process_actions(self, parent, key, item):
+        if not key[1] or not key[2]:
+            return button(tr('Все соединения процесса'), lambda: self.connections(key), style='mini')
+        popover = Gtk.Popover()
+        actions = box(True, 4, 'process-options')
+        def show_connections():
+            popover.popdown()
+            self.connections(key)
+        def block():
+            popover.popdown()
+            self.change_block(item)
+        actions.append(button(tr('Все соединения процесса'), show_connections, style='process-history'))
+        actions.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        blocked = item.get('blocked')
+        title = tr('Разблокировать') if blocked else tr('Заблокировать процесс')
+        parent.block_button = button(title, block, style='process-allow' if blocked else 'process-block')
+        actions.append(parent.block_button)
+        popover.set_child(actions)
+        menu = Gtk.MenuButton(label=tr('Действия'), popover=popover, always_show_arrow=True)
+        menu.add_css_class('process-actions')
+        return clickable(menu)
+
     def process_row(self, key, parts):
         parent = box(True, 0)
         main = box(spacing=10)
@@ -503,15 +567,17 @@ class JournalView:
             header = box(spacing=8)
             parent.summary = label('', 'setting-detail', True)
             header.append(parent.summary)
-            if key[1] and key[2]:
-                blocked = parts[0].get('blocked')
-                title = tr('Разблокировать') if blocked else tr('Заблокировать процесс')
-                parent.block_button = button(title, lambda: self.change_block(parts[0]), style='process-allow' if blocked else 'process-block')
-                header.append(parent.block_button)
-            header.append(button(tr('Соединения процесса') + '  ›', lambda: self.connections(key), style='mini'))
+            header.append(self.process_actions(parent, key, parts[0]))
             detail.append(header)
             breakdown = box(True, 4)
             if self.record.get_active():
+                columns = box(spacing=10, style='destination-head')
+                columns.append(label(tr('Сайт и IP'), 'caption', True))
+                columns.append(cell(tr('Время'), 115, 'caption', 0))
+                columns.append(cell(tr('Маршрут'), 140, 'caption', 0))
+                columns.append(cell(tr('Приём'), 108, 'caption'))
+                columns.append(cell(tr('Отдача'), 108, 'caption'))
+                detail.append(columns)
                 parent.destinations = box(True, 0)
                 parent.address_rows = {}
                 area = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=54)
@@ -544,8 +610,9 @@ class JournalView:
             parent.slots = min(4, max(1, len(entries)))
             parent.area.set_min_content_height(parent.slots * 54)
         known = sum(bool(r['active'] and r['address']) for r in entries)
-        parent.summary.set_text(tr('Соединений: {} · С адресом: {}/{}', len(entries), known, opened))
-        parent.summary.set_tooltip_text(tr('Последние соединения: {} · Открыто с адресом: {} из {}', len(entries), known, opened))
+        summary = tr('Открыто сейчас: {} · Из них с адресом: {} · Записей в журнале: {}', opened, known, len(entries))
+        parent.summary.set_text(summary)
+        parent.summary.set_tooltip_text(summary)
         items = parent.address_rows
         rows = parent.destinations
         keys = {r['id'] for r in entries} or {None}
@@ -566,7 +633,10 @@ class JournalView:
                     value.set_selectable(True)
                     value.set_tooltip_text(text)
                     endpoint.append(value)
-                row.append(endpoint)
+                site = box(spacing=7)
+                site.append(rule_icon({'kind': 'domain', 'value': r['domain']}))
+                site.append(endpoint)
+                row.append(site)
                 info = box(True, 2)
                 info.append(cell(time.strftime('%H:%M:%S', time.localtime(r['time'])), 115, 'journal-time', 0))
                 row.state = cell('', 115, 'muted', 0)
@@ -600,16 +670,24 @@ class JournalView:
         parent = box(True, 0)
         row = box(spacing=10)
         row.append(cell(time.strftime('%H:%M:%S', time.localtime(item['time'])), 70, 'journal-time', 0))
+        app = box(spacing=7)
+        icon = rule_icon({'kind': 'process', 'value': item['process']})
+        icon.set_pixel_size(18)
+        app.append(icon)
         source = box(True, 2)
-        source.append(cell(app_title(owner(item)[0]), 120, 'heading', 0))
+        source.append(cell(app_title(owner(item)[0]), 136, 'heading', 0))
         prefix = app_title(item['process']) + ' · ' if item.get('service') else ''
-        source.append(cell(prefix + 'PID ' + str(item['pid'] or '—'), 120, 'muted', 0))
-        row.append(source)
+        source.append(cell(prefix + 'PID ' + str(item['pid'] or '—'), 136, 'muted', 0))
+        app.append(source)
+        row.append(app)
+        site = box(spacing=7)
+        site.append(rule_icon({'kind': 'domain', 'value': item['domain']}))
         destination = box(True, 2)
         destination.append(label(item['domain'] or item['address'] or '—', 'heading', True))
         subtitle = f"{item['network'].upper()}  ·  {endpoint_text(item)}  ·  {flow_state(item)}"
         destination.append(label(subtitle, 'muted', True))
-        row.append(destination)
+        site.append(destination)
+        row.append(site)
         row.append(flow_badge(item))
         traffic = box(True, 2)
         parent.metrics = [cell('', 118, 'traffic-down'), cell('', 118, 'traffic-up')]
