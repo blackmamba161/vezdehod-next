@@ -1,0 +1,83 @@
+--- a/dns/router.go
++++ b/dns/router.go
+@@ -42,6 +42,7 @@
+ 	rules                 []adapter.DNSRule
+ 	defaultDomainStrategy C.DomainStrategy
+ 	dnsReverseMapping     freelru.Cache[netip.Addr, string]
++	echNames              freelru.Cache[string, *[]string]
+ 	platformInterface     platform.Interface
+ }
+ 
+@@ -74,6 +75,7 @@
+ 	})
+ 	if options.ReverseMapping {
+ 		router.dnsReverseMapping = common.Must1(freelru.NewSharded[netip.Addr, string](1024, maphash.NewHasher[netip.Addr]().Hash32))
++		router.echNames = common.Must1(freelru.NewSharded[string, *[]string](1024, maphash.NewHasher[string]().Hash32))
+ 	}
+ 	return router
+ }
+@@ -311,6 +313,8 @@
+ 		if transport == nil || transport.Type() != C.DNSTypeFakeIP {
+ 			for _, answer := range response.Answer {
+ 				switch record := answer.(type) {
++				case *mDNS.HTTPS:
++					r.rememberECH(FqdnToDomain(message.Question[0].Name), record)
+ 				case *mDNS.A:
+ 					r.dnsReverseMapping.AddWithLifetime(M.AddrFromIP(record.A), FqdnToDomain(record.Hdr.Name), time.Duration(record.Hdr.Ttl)*time.Second)
+ 				case *mDNS.AAAA:
+@@ -439,6 +443,10 @@
+ 
+ func (r *Router) ClearCache() {
+ 	r.client.ClearCache()
++	if r.dnsReverseMapping != nil {
++		r.dnsReverseMapping.Purge()
++		r.echNames.Purge()
++	}
+ 	if r.platformInterface != nil {
+ 		r.platformInterface.ClearDNSCache()
+ 	}
+--- a/route/route.go
++++ b/route/route.go
+@@ -388,11 +388,30 @@
+ 		metadata.InboundOptions = option.InboundOptions{}
+ 	}
+ 
++	var echDomain string
+ match:
+ 	for currentRuleIndex, currentRule := range r.rules {
+ 		metadata.ResetRuleCache()
+ 		if !currentRule.Match(metadata) {
+-			continue
++			// Retry protected decisions only. Never grant a direct route via an ECH hint.
++			if echDomain == "" {
++				continue
++			}
++			switch action := currentRule.Action().(type) {
++			case *R.RuleActionRoute:
++				if action.Outbound == "direct" {
++					continue
++				}
++			case *R.RuleActionReject:
++			default:
++				continue
++			}
++			candidate := *metadata
++			candidate.ResetRuleCache()
++			candidate.Domain = echDomain
++			if !currentRule.Match(&candidate) {
++				continue
++			}
+ 		}
+ 		if !preMatch {
+ 			ruleDescription := currentRule.String()
+@@ -472,6 +491,10 @@
+ 		case *R.RuleActionSniff:
+ 			if !preMatch {
+ 				newBuffer, newPacketBuffers, newErr := r.actionSniff(ctx, metadata, action, inputConn, inputPacketConn, buffers, packetBuffers)
++				if lookup, ok := r.dns.(interface{ LookupECHDomain(netip.Addr, string) string }); ok &&
++					(metadata.Protocol == C.ProtocolTLS || metadata.Protocol == C.ProtocolQUIC) {
++					echDomain = lookup.LookupECHDomain(metadata.Destination.Addr, metadata.Domain)
++				}
+ 				if newBuffer != nil {
+ 					buffers = append(buffers, newBuffer)
+ 				} else if len(newPacketBuffers) > 0 {

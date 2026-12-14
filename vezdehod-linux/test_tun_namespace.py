@@ -1,0 +1,376 @@
+"""Opt-in integration test: python3 test_tun_namespace.py (never uses the host network)."""
+import array
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import socket
+import socketserver
+import ssl
+import subprocess
+import sys
+import threading
+import time
+from unittest.mock import patch
+
+import engine
+import routes
+
+
+HOST = '203.0.113.8'
+PORT = 4242
+
+
+def ip(*args):
+    subprocess.run(['/usr/sbin/ip', *args], check=True, timeout=4)
+
+
+def ns(name):
+    return os.readlink('/proc/self/ns/' + name)
+
+
+@contextmanager
+def child(args, **opts):
+    with subprocess.Popen(args, **opts) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(3)
+
+
+@contextmanager
+def serve(*servers):
+    try:
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield
+    finally:
+        for server in servers:
+            server.shutdown()
+
+
+def dns_reply(data, address=None):
+    if address is None:
+        return data[:2] + bytes.fromhex('81820001000000000000') + data[12:]
+    answer = bytes.fromhex('c00c00010001000000200004') + socket.inet_aton(address)
+    return data[:2] + bytes.fromhex('81800001000100000000') + data[12:] + answer
+
+
+class DirectTCP(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.sendall(b'direct:' + self.request.recv(128))
+
+
+class DirectDNS(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        selected = data[12:].startswith(b'\x08selected\x04test\x00')
+        address = HOST if selected or data[12:].startswith(b'\x08resolver\x04test\x00') else '192.0.2.10'
+        if data[-4:-2] == b'\x00A':  # HTTPS RR with both IPv4 and IPv6 hints.
+            hints = bytes.fromhex('00010000040004') + socket.inet_aton(address)
+            if selected:
+                def sized(value):
+                    return len(value).to_bytes(2, 'big') + value
+                config = bytes.fromhex('010020') + sized(bytes(range(32))) + sized(bytes.fromhex('00010001'))
+                config += b'\x00\x0acover.test\x00\x00'
+                hints += b'\x00\x05' + sized(sized(b'\xfe\x0d' + sized(config)))
+            hints += bytes.fromhex('00060010') + socket.inet_pton(socket.AF_INET6, '2001:db8::8')
+            header = data[:2] + bytes.fromhex('81800001000100000000') + data[12:]
+            answer = bytes.fromhex('c00c0041000100000020') + len(hints).to_bytes(2, 'big') + hints
+            sock.sendto(header + answer, self.client_address)
+        else:
+            sock.sendto(dns_reply(data, address), self.client_address)
+
+
+class VPNTCP(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.sendall(b'vpn:' + self.request.recv(128))
+
+
+class VPNUDP(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        if data == b'ok':
+            reply = b'vpn:' + data
+        else:
+            reply = dns_reply(data, None if self.server.fail_once else '192.0.2.9')
+            self.server.fail_once = False
+        sock.sendto(reply, self.client_address)
+
+
+def system_isolated():
+    return (os.getuid() == 0 and ns('net') != os.environ.get('HOST_NET_NS', ns('net')) and
+            ns('mnt') != os.environ.get('HOST_MNT_NS', ns('mnt')) and
+            socket.if_nameindex() == [(1, 'lo')])
+
+
+def peer_main():
+    if not system_isolated():
+        raise RuntimeError('Refusing to set up a peer outside fresh namespaces')
+    print('waiting', flush=True)
+    if input() != 'setup':
+        raise RuntimeError('Missing peer setup signal')
+    ip('link', 'set', 'lo', 'up')
+    ip('link', 'set', 'peer', 'up')
+    ip('addr', 'add', '192.0.2.2/24', 'dev', 'peer')
+    ip('addr', 'add', HOST + '/32', 'dev', 'lo')
+    with socketserver.ThreadingTCPServer((HOST, PORT), DirectTCP) as tcp, \
+         socketserver.ThreadingUDPServer((HOST, 53), DirectDNS) as dns, serve(tcp, dns):
+        print('ready', flush=True)
+        sys.stdin.read()
+
+
+def acquire_tun():
+    # Keep resolver IPC out of the namespaces: resolved is a host daemon, not
+    # an isolated fixture. Everything else goes through the real helper.
+    code = '''import os, runpy, sys
+helper = runpy.run_path('tun-helper')['main']
+run = helper.__globals__['run']
+helper.__globals__['run'] = lambda *a: None if a[0] == '/usr/bin/resolvectl' else run(*a)
+os.environ['PKEXEC_UID'] = str(os.getuid())
+sys.exit(helper())'''
+    link, remote = socket.socketpair()
+    with remote:
+        process = subprocess.Popen([sys.executable, '-c', code], stdin=remote)
+    link.settimeout(4)
+    try:
+        message, fds, _, _ = link.recvmsg(1, socket.CMSG_SPACE(4))
+        assert message == b'F' and fds
+        return process, link, array.array('i', fds[0][2])[0]
+    except Exception:
+        link.close()
+        process.wait(4)
+        raise
+
+
+def echo(address=HOST, kind=socket.SOCK_STREAM, expect=b'vpn:ok'):
+    family = socket.AF_INET6 if ':' in address else socket.AF_INET
+    with socket.socket(family, kind) as sock:
+        sock.settimeout(3)
+        sock.connect((address, PORT))
+        sock.sendall(b'ok')
+        result = sock.recv(128)
+        assert result == expect, (address, kind, result)
+
+
+def direct():
+    result = subprocess.check_output(['perl', '-MIO::Socket::INET', '-e', '''
+        $s = IO::Socket::INET->new(PeerAddr => $ARGV[0], PeerPort => $ARGV[1], Timeout => 2) or die $!;
+        $s->syswrite("ok"); $s->sysread($out, 128); print $out;
+    ''', HOST, str(PORT)], timeout=4)
+    assert result == b'direct:ok', result
+
+
+def dns_query(host, qtype=1):
+    request = bytes.fromhex('aa0101000001000000000000') + bytes([len(host)]) + host.encode()
+    request += bytes.fromhex('047465737400') + qtype.to_bytes(2, 'big') + b'\0\1'
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(8)
+        sock.sendto(request, ('1.1.1.1', 53))
+        return sock.recv(2048)
+
+
+def dns(host, address):
+    assert socket.inet_ntoa(dns_query(host)[-4:]) == address
+
+
+def browser_route(name):
+    out = ssl.MemoryBIO()
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).wrap_bio(ssl.MemoryBIO(), out, server_hostname=name)
+    try:
+        tls.do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    with socket.create_connection((HOST, PORT), timeout=3) as sock:
+        sock.sendall(out.read())
+        return sock.recv(128).split(b':', 1)[0]
+
+
+def scenarios(port, udp):
+    node = {'id': 'vpn', 'config': {'outbounds': [{'tag': 'vpn', 'protocol': 'socks', 'settings': {
+        'servers': [{'address': '127.0.0.1', 'port': port}]}}]}}
+    split = dict(enabled=True, default='direct', unknown='default', items=[
+        routes.any_application([routes.item('suffix', 'selected.test', 'vpn')]),
+        routes.item('process', Path(sys.executable).resolve().name, 'vpn'),
+        routes.item('process', 'perl', 'direct')])
+    session = engine.Session()
+    bind = engine.bind_outbounds
+    # The synthetic provider lives on loopback; ordinary direct sockets still
+    # use the veth uplink to a separate namespace and a different responder.
+    with patch.object(engine, 'measure', return_value=50), patch.object(engine, 'acquire_tun', acquire_tun), \
+         patch.object(engine.tunnel, 'system_dns', return_value=[]), \
+         patch.object(engine, 'bind_outbounds', side_effect=lambda cfg, _: bind(cfg, 'lo')):
+        try:
+            prefs = {'policy': split, 'kill': 'protected', 'dns_protocol': 'udp', 'dns_local': HOST}
+            session.start(node, 'tun', prefs=prefs)
+            echo()
+            direct()
+            dns('selected', '192.0.2.9')
+            assert session.router.report()['fallbacks'] == 1
+            fd, router = session.tun_fd, session.router
+            session.proc.kill()
+            session.proc.wait(3)
+            direct()
+            active, delay = session.restore(node, prefs)
+            assert active is node and delay == 50 and session.tun_fd == fd and session.router is router
+            echo()
+            backup = dict(node, id='backup')
+            with patch.object(engine, 'measure', side_effect=[engine.Problem('Synthetic probe failure'), 50]):
+                active, _ = session.restore(node, prefs, backup)
+            assert active is backup and session.router is router
+            udp.fail_once = True
+            dns('selected', '192.0.2.9')
+            assert router.report()['fallbacks'] == 2  # A fresh lookup followed the server switch.
+            echo()
+        finally:
+            session.stop()
+        print('Protected-only: live direct route, VPN transport recovery and VPN DNS failover')
+
+        browser = routes.item('process', Path(sys.executable).resolve().name, 'mixed')
+        browser['items'] = [routes.item('suffix', 'selected.test', 'vpn')]
+        prefs = {'policy': dict(enabled=True, default='direct', unknown='default', items=[browser]),
+                 'dns_protocol': 'udp', 'dns_local': HOST}
+        session = engine.Session()
+        try:
+            session.start(node, 'tun', prefs=prefs)
+            assert browser_route('selected.test') == b'vpn'
+            assert browser_route('app.selected.test') == b'vpn'
+            assert browser_route('notselected.test') == b'direct'
+            assert browser_route('other.test') == b'direct'
+            direct()
+            assert browser_route('cover.test') == b'direct'
+            for kind in (1, 65):
+                payload = bytes.fromhex('ab01010000010000000000000873656c6563746564047465737400')
+                payload += kind.to_bytes(2, 'big') + b'\0\1'
+                result = subprocess.check_output(['perl', '-MIO::Socket::INET', '-e',
+                    '$s = IO::Socket::INET->new(PeerAddr => "1.1.1.1", PeerPort => 53, Proto => "udp") or die $!;'
+                    '$s->send(pack("H*", $ARGV[0])); $s->recv($out, 2048); print $out;', payload.hex()], timeout=5)
+                assert socket.inet_aton(HOST) in result, result
+            assert browser_route('other.test') == b'direct'
+            assert browser_route('cover.test') == b'vpn', 'Shared outer SNI lost the domain rule'
+            session.router.clear_dns()
+            assert browser_route('cover.test') == b'direct'
+        finally:
+            session.stop()
+        print('Mixed TLS: same app, same IP, different rules')
+
+        session = engine.Session()
+        try:
+            split['items'][0]['items'].append(routes.item('suffix', 'direct.test', 'direct'))
+            split['protection'] = {'enabled': True, 'sources': {'fixture': ['blocked.test']}}
+            prefs = {'policy': split, 'kill': 'full', 'dns_protocol': 'udp', 'dns_local': 'custom',
+                     'dns_custom': 'resolver.test', 'dns_bootstrap': HOST}
+            session.start(node, 'tun', prefs=prefs)
+            dns('direct', '192.0.2.10')
+            assert dns_query('direct', 28)[6:8] == b'\x00\x00'
+            answer = dns_query('direct', 65)
+            assert socket.inet_aton('192.0.2.10') in answer
+            assert socket.inet_pton(socket.AF_INET6, '2001:db8::8') not in answer
+            assert dns_query('blocked')[3] & 15 == 5
+            assert session.router.filter_log() == []
+            session.router.set_filter_logging(True)
+            assert dns_query('blocked')[3] & 15 == 5
+            entries = session.router.filter_log()
+            assert len(entries) == 1 and entries[0]['domain'] == 'blocked.test' and entries[0]['kind'] == 'dns'
+            assert 'blocked.test' not in str(session.router.report())
+            session.router.set_filter_logging(False)
+            assert session.router.filter_log() == []
+            for address in (HOST, '2001:db8::8'):
+                for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                    echo(address, kind)
+            session.router.proc.kill()
+            session.router.proc.wait(3)
+            engine.check_tun_routes(True)
+            session.restore(node, prefs)
+            echo()
+        finally:
+            session.stop()
+        for family in ('-4', '-6'):
+            assert b'1642:' not in subprocess.check_output(['/usr/sbin/ip', family, 'rule'])
+        assert 'vhdnext0' not in dict(socket.if_nameindex()).values()
+        print('Kernel guard: direct DNS bootstrap, filter journal privacy, IPv4/IPv6 TCP/UDP and router recovery')
+
+        session = engine.Session()
+        pinned = dict(routes.item('ip', '203.0.113.9', 'vpn'), server='pinned')
+        prefs = {'policy': dict(enabled=True, default='vpn', items=[pinned]), 'rule_nodes': {'pinned': node}}
+        try:
+            session.start(node, 'tun', prefs=prefs)
+            for _ in range(60):
+                try:
+                    with socket.create_connection(('127.0.0.1', session.extra_relays['server-pinned'][0]), timeout=.1):
+                        break
+                except OSError:
+                    time.sleep(.05)
+            else:
+                raise RuntimeError('Dedicated local VLESS relay is not listening')
+            echo('203.0.113.9')
+            session.extra_procs['server-pinned'].kill()
+            session.extra_procs['server-pinned'].wait(3)
+            try:
+                echo('203.0.113.9')
+            except (OSError, EOFError):
+                pass
+            except AssertionError as error:
+                assert error.args[0][-1] == b'', error
+            else:
+                raise AssertionError('The pinned route silently used the healthy default VPN')
+            echo()
+        finally:
+            session.stop()
+        print('Pinned rule: independent relay and no default-route fallback on relay failure')
+
+
+def isolated_main():
+    if not system_isolated():
+        raise RuntimeError('Refusing to configure anything outside fresh namespaces')
+    ip('link', 'set', 'lo', 'up')
+    with child(['unshare', '--net', sys.executable, __file__, 'peer'], stdin=subprocess.PIPE,
+               stdout=subprocess.PIPE, text=True) as peer:
+        assert peer.stdout.readline().strip() == 'waiting'
+        ip('link', 'add', 'uplink', 'type', 'veth', 'peer', 'name', 'peer', 'netns', str(peer.pid))
+        ip('addr', 'add', '192.0.2.1/24', 'dev', 'uplink')
+        ip('link', 'set', 'uplink', 'up')
+        ip('route', 'add', 'default', 'via', '192.0.2.2')
+        peer.stdin.write('setup\n')
+        peer.stdin.flush()
+        assert peer.stdout.readline().strip() == 'ready'
+        with socketserver.ThreadingTCPServer(('127.0.0.1', 0), VPNTCP) as tcp, \
+             socketserver.ThreadingUDPServer(tcp.server_address, VPNUDP) as udp, serve(tcp, udp):
+            udp.fail_once = True
+            with socket.socket() as reserve:
+                reserve.bind(('127.0.0.1', 0))
+                port = reserve.getsockname()[1]
+            relay = {'inbounds': [{'protocol': 'socks', 'listen': '127.0.0.1', 'port': port,
+                                   'settings': {'udp': True, 'ip': '127.0.0.1'}}],
+                     'outbounds': [{'protocol': 'freedom', 'settings': {'redirect': '127.0.0.1:%s' % tcp.server_address[1]}}]}
+            with child([str(engine.XRAY), 'run', '-format', 'json', '-c', 'stdin:'], stdin=subprocess.PIPE,
+                       stdout=subprocess.DEVNULL) as provider:
+                provider.stdin.write(json.dumps(relay).encode())
+                provider.stdin.close()
+                for _ in range(60):
+                    try:
+                        with socket.create_connection(('127.0.0.1', port), timeout=.1):
+                            break
+                    except OSError:
+                        time.sleep(.05)
+                else:
+                    raise RuntimeError('Synthetic SOCKS provider is not ready')
+                scenarios(port, udp)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['isolated']:
+        isolated_main()
+    elif sys.argv[1:] == ['peer']:
+        peer_main()
+    elif len(sys.argv) == 1:
+        os.chdir(Path(__file__).resolve().parent)
+        env = dict(os.environ, HOST_NET_NS=ns('net'), HOST_MNT_NS=ns('mnt'))
+        subprocess.run(['unshare', '-Urnm', 'sh', '-ec', 'mount -t sysfs sysfs /sys; exec "$@"', 'sh',
+                        sys.executable, __file__, 'isolated'], check=True, timeout=90, env=env)

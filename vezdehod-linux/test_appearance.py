@@ -19,7 +19,7 @@ class AppearanceTests(unittest.TestCase):
         self.addCleanup(i18n.set_language, i18n.language)
 
     def test_catalog(self):
-        for module in ('app', 'views', 'tray', 'routes', 'engine', 'profiles'):
+        for module in ('app', 'views', 'tray', 'routes', 'engine', 'profiles', 'tunnel'):
             tree = ast.parse((app.ROOT / (module + '.py')).read_text())
             for call in ast.walk(tree):
                 if isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'tr':
@@ -43,29 +43,72 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(i18n.tr('Настройки'), 'Settings')
 
     @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
+    def test_settings_sections_and_tun_values_are_persisted(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(profiles, 'HOME', Path(directory)), \
+             patch.object(app, 'Tray', return_value=None):
+            application = app.Gtk.Application(flags=Gio.ApplicationFlags.NON_UNIQUE)
+            application.register()
+            window = app.Window(application)
+            try:
+                row = window.settings.get_child().get_last_child()
+                sidebar, deck, footer = list(row)
+                self.assertEqual(len(list(sidebar)), 7)
+                for child, key in zip(sidebar, ('connection', 'dns', 'security', 'servers', 'filters', 'diagnostics', 'appearance')):
+                    tab = child.get_child()
+                    tab.set_active(True)
+                    self.assertEqual(deck.get_visible_child_name(), key)
+                    self.assertTrue(tab.get_label())
+                    self.assertEqual(footer.get_last_child().get_visible(), key == 'connection')
+                sidebar.get_first_child().get_child().set_active(True)
+                columns = deck.get_child_by_name('connection').get_child().get_child().get_first_child()
+                mode = columns.get_first_child().get_first_child()
+                route = list(mode)[2].get_last_child()
+                original = window.prefs['policy']['enabled']
+                route.set_selected(int(original))
+                self.assertEqual(window.prefs['policy']['enabled'], original)
+                footer.get_last_child().get_prev_sibling().emit('clicked')
+                self.assertEqual(route.get_selected(), int(not original))
+                route.set_selected(int(original))
+                footer.get_last_child().emit('clicked')
+                self.assertEqual(views.preferences()['policy']['enabled'], not original)
+                self.assertEqual(window.rules.enabled.get_active(), not original)
+                search = window.settings.get_child().get_first_child().get_last_child()
+                search.set_text('IPv6')
+                search.emit('search-changed')
+                search.emit('activate')
+                self.assertEqual(deck.get_visible_child_name(), 'security')
+                dns = deck.get_child_by_name('dns').get_child().get_child().get_first_child()
+                list(dns)[1].get_last_child().set_selected(1)
+                security = deck.get_child_by_name('security').get_child().get_child().get_first_child()
+                list(security)[1].get_last_child().set_selected(2)
+                self.assertEqual(views.preferences()['dns_mode'], 'manual')
+                self.assertEqual(views.preferences()['kill'], 'full')
+                self.assertIsNone(window.session)
+            finally:
+                window.destroy()
+
+    @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
     def test_filter_library_controls(self):
         prefs = {'policy': {'enabled': False, 'items': []}}
         w = Mock(prefs=prefs)
         panel = views.protection_panel(w)
-        head, details = list(panel)
+        head, columns, _ = list(panel)
         master = head.get_last_child()
         self.assertFalse(master.get_active())
         self.assertNotIn('protection', prefs['policy'])
         master.set_active(True)
-        head.get_last_child().get_prev_sibling().set_active(True)
-        self.assertTrue(details.get_reveal_child())
-        _, grid, toolbar, results = list(details.get_child())
+        categories, library = [column.get_first_child() for column in columns]
+        _, search, results, toolbar = list(library)
         settings = prefs['policy']['protection']
-        search = toolbar.get_first_child()
         search.set_text('ad.doubleclick.net')
         search.emit('search-changed')
         self.assertEqual(results.get_first_child().get_first_child().get_text(), 'doubleclick.net')
         results.get_first_child().get_last_child().emit('clicked')
         self.assertIsNone(routes.blocked_by(settings, 'ad.doubleclick.net'))
-        toolbar.get_first_child().get_next_sibling().set_active(True)
+        toolbar.get_first_child().set_active(True)
         results.get_first_child().get_last_child().emit('clicked')
         self.assertEqual(routes.blocked_by(settings, 'ad.doubleclick.net'), 'ads')
-        grid.get_child_at(1, 0).get_last_child().set_active(False)
+        list(categories)[2].get_last_child().set_active(False)
         self.assertIsNone(routes.blocked_by(settings, 'mc.yandex.ru'))
         self.assertEqual(prefs['policy']['items'], [])
         self.assertEqual(w.persist.call_count, 4)
@@ -77,7 +120,7 @@ class AppearanceTests(unittest.TestCase):
             image = views.rule_icon(routes.item('process', '/opt/' + exe, 'vpn'))
             self.assertEqual(Path(image.props.file).name, f'brand-{brand}.svg')
             self.assertIsNotNone(image.get_paintable())
-        window = Mock(prefs={'policy': dict(enabled=True, default='direct', items=[])})
+        window = Mock(prefs={'policy': dict(enabled=True, default='direct', items=[])}, subs=[])
         view = views.RulesView(window)
         view.edit()
         form = view.form.get_child()

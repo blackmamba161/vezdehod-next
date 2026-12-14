@@ -1,11 +1,11 @@
 <div align="center">
   <img src="vezdehod-linux/vezdehod-next.svg" width="84" alt="Vezdehod Next logo">
   <h1>Vezdehod Next</h1>
-  <p>A native GTK 4 client for Xray on Linux.<br>Choose a route for each app or website, filter ads and trackers in TUN mode,<br>or run a local SOCKS5 proxy without changing system routes.</p>
+  <p>A native GTK 4 client for sing-box and Xray on Linux.<br>Choose a route for each app or website in TUN mode,<br>or run a local SOCKS5 proxy without changing system routes.</p>
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.16 · Current source** · **Linux amd64** · **Xray-core 26.11.9** · **GPLv3**
+  **0.3.18~next4 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
@@ -29,7 +29,7 @@
 
 ## Install
 
-**For the interface shown above (0.3.16)**, [build from source](#build-from-source) or download the **vezdehod-next-linux-amd64** artifact from a recent successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). GitHub requires sign-in for artifacts. Extract the archive before checking the checksum.
+The screenshots show the previous GTK interface. To try the current preview, [build from source](#build-from-source). A recent successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain) can provide an artifact for that revision; GitHub requires sign-in.
 
 Tested on **Ubuntu 26.04 amd64**, GNOME on Wayland. The package requires GTK 4.16 or later. For system VPN mode, use a local desktop session with NetworkManager, systemd-resolved and polkit.
 
@@ -46,11 +46,14 @@ This older release does not include mixed app rules or the ad filter. [See all p
      sudo apt install ./vezdehod-next_0.3.8_amd64.deb
    ```
 
-4. Launch **Vezdehod Next** from the app menu or run `vezdehod-next` **without sudo**. Add your subscription URL, choose a server and press the power button. On 0.3.16, use **Servers → Add subscription**.
+4. Launch **Vezdehod Next** from the app menu or run `vezdehod-next` **without sudo**. Add your subscription URL, choose a server and press the power button. On 0.3.17, use **Servers → Add subscription**.
 
 The app starts in English unless a language has already been saved. Use the language code next to the sun or moon to switch between English, Russian, Spanish, German and Simplified Chinese.
 
 ## Working with servers
+
+- **Name and share subscriptions.** Next reads the provider's `Profile-Title` when available. The pencil changes the local name without changing the URL. The copy button places the full subscription URL on your clipboard. Treat it as a secret.
+- **Check the exit IP.** While connected to TUN, click **Show exit IP** to query `api64.ipify.org` over the profile's authenticated local proxy. This is the IP for that request, not a guarantee about another app, a direct route or a different destination.
 
 - **Test before switching.** Click a latency cell for one server or **Test ping** for the subscription. The number is an HTTPS request time, not an ICMP round trip. Results expire after 15 minutes; hover over a dash to see the last measurement.
 - **Browse while connected.** Opening another subscription does not change the active server. You can refresh or remove an inactive subscription without disconnecting. The active subscription cannot be removed.
@@ -97,13 +100,23 @@ Choose **Snowboard** or **Downhill MTB** under **Settings → Appearance**. Both
 
 The tray provides connection controls, subscriptions, favorites and an optional TUN speed readout. Tray availability depends on the desktop's AppIndicator support.
 
+## TUN protection and diagnostics
+
+Network options are split across **Connection**, **DNS** and **Protection**. Reconnect after changing them. **Servers** can assign a backup and periodically test the primary while on the backup.
+
+- **Strict TUN mode** is opt-in. Within the tunnel, it replaces direct routes, including the fallback for an unidentified process, with the VPN route. Block rules stay in force. It also works when the user rule list is disabled. A profile with an ambiguous outgoing route such as a balancer is rejected instead of guessing.
+- **DNS over VPN** sends queries to the configured tunnel resolvers via the VPN, even when other traffic uses split routing. Strict mode already routes this traffic through the VPN. This does not control browser DoH, other interfaces, or bootstrap DNS used to locate the VPN endpoint.
+- **Connection checks** verify OS routes, link DNS, live resolver responses and a private transport HTTPS probe. The default interval is 30 seconds and the default failure threshold is three. Recovery first retries the active server, then the configured backup. Exits of either core are watched separately. Manual checks also report a system DNS lookup.
+
+The desktop process keeps the TUN descriptor open during core recovery and retries with a delay of 5–60 seconds. Existing connections can break. Disconnect manually to release TUN.
+
 ## Network and privacy boundaries
 
 > [!IMPORTANT]
-> **There is no kill switch.** If the tunnel stops, traffic may use the regular network. A direct rule is not a guarantee of VPN coverage, and interface counters are not a measure of encrypted bytes.
+> **Extra kernel protection is per user, not system-wide.** It does not cover every local route, socket explicitly bound to another interface, earlier OS policy rule or other UID. It does not guarantee that browser DoH and system resolver traffic elsewhere are captured. If a crash leaves rules in place after TUN disappears, use **Settings → Protection → Release leftover protection**.
 
-- Xray and the GTK app run as your desktop user. The installed polkit helper creates the TUN interface and configures routes and DNS. Do not run the GUI as root.
-- IPv6 routing is configured only when a suitable IPv6 uplink is detected at connection time. Reconnect after changing networks or IP families. Newly available IPv6 may otherwise bypass the tunnel.
+- Xray, sing-box and GTK run as your desktop user. The installed polkit helper configures only the application's TUN and its routes. Do not run the GUI as root.
+- Strict mode requests IPv6 capture even before an IPv6 uplink appears if the IPv6 stack is present. In ordinary mode IPv6 routing requires a suitable uplink at connection time. Reconnect after changing networks or IP families. Newly available IPv6 may otherwise bypass the tunnel.
 - SOCKS5 listens on loopback without authentication. Other local processes can use it. The default port is configurable.
 - Settings and subscriptions are stored in `$XDG_CONFIG_HOME/vezdehod-next/` (normally `~/.config/vezdehod-next/`). Files are user-only (`0600`), **not encrypted**. Never share subscription URLs, profiles or screenshots containing credentials.
 - Import only trusted providers. Profiles can supply DNS, routing and balancing behavior. Latency checks make outbound HTTPS requests. The CI suite does not use a provider subscription.
@@ -123,10 +136,10 @@ sh build.sh
 The build writes the package in the repository root. Quit the previous client from the tray, then install from the repository root or the extracted CI artifact directory:
 
 ```sh
-sudo apt install ./vezdehod-next_0.3.16_amd64.deb
+sudo apt install './vezdehod-next_0.3.18~next4_amd64.deb'
 ```
 
-The build verifies the bundled Xray binary and both routing databases against pinned SHA-256 values. It **does not** rebuild the core. For a separate core build, see [the rebuild script](vezdehod-linux/core/rebuild.sh), [Linux patch](vezdehod-linux/core/next-linux.patch) and [socket lookup tests](vezdehod-linux/core/next_lookup_linux_test.go). The reference toolchain is Go 1.27.5.
+The build verifies both binaries, the sing-box source archive and routing data against pinned SHA-256 values. It does not rebuild the cores. See the [Xray build script](vezdehod-linux/core/rebuild.sh) and the [sing-box build script](vezdehod-linux/core/nextbox/build.sh). The reference toolchain is Go 1.27.5. [The opt-in network namespace test](vezdehod-linux/test_tun_namespace.py) uses a synthetic provider and does not change host routes or talk to the host DNS daemon.
 
 ### Continuous integration
 

@@ -1,0 +1,51 @@
+--- a/route/route.go
++++ b/route/route.go
+@@ -10,6 +10,7 @@
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/nextlog"
+ 	"github.com/sagernet/sing-box/common/conntrack"
+ 	"github.com/sagernet/sing-box/common/process"
+ 	"github.com/sagernet/sing-box/common/sniff"
+@@ -500,6 +501,13 @@
+ 			selectedRuleIndex = currentRuleIndex
+ 			if !preMatch && currentRuleIndex < len(RuleHits) {
+ 				RuleHits[currentRuleIndex].Add(1)
++			}
++			if !preMatch && actionType == C.RuleActionTypeReject {
++				domain := metadata.Domain
++				if domain == "" {
++					domain = metadata.Destination.Fqdn
++				}
++				nextlog.Block(currentRuleIndex, domain, "route")
+ 			}
+ 			break match
+ 		}
+--- a/dns/router.go
++++ b/dns/router.go
+@@ -9,6 +9,7 @@
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/nextlog"
+ 	"github.com/sagernet/sing-box/common/taskmonitor"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/experimental/libbox/platform"
+@@ -260,6 +261,7 @@
+ 				switch action := rule.Action().(type) {
+ 				case *R.RuleActionReject:
+ 					Rejections.Add(1)
++					nextlog.Block(ruleIndex, metadata.Domain, "dns")
+ 					switch action.Method {
+ 					case C.RuleActionRejectMethodDefault:
+ 						return &mDNS.Msg{
+@@ -374,6 +376,8 @@
+ 			if rule != nil {
+ 				switch action := rule.Action().(type) {
+ 				case *R.RuleActionReject:
++					Rejections.Add(1)
++					nextlog.Block(ruleIndex, domain, "dns")
+ 					return nil, &R.RejectedError{Cause: action.Error(ctx)}
+ 				case *R.RuleActionPredefined:
+ 					responseAddrs = nil

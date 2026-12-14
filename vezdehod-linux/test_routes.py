@@ -1,15 +1,41 @@
-import ipaddress
 import json
 import socket
-import struct
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import engine
 import routes
+
+
+class FilterImport(unittest.TestCase):
+    def test_custom_lists_share_domain_filters_and_exceptions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'custom.txt'
+            path.write_text('0.0.0.0 a.example # comment\nb.example\n10.0.0.1\nhttps://ignore.example\nB.EXAMPLE\n')
+            values = routes.import_filter(path)
+        self.assertEqual(values, ['a.example', 'b.example'])
+        prefs = {'enabled': True, 'sources': {'custom.txt': values}, 'except': ['a.example']}
+        self.assertIsNone(routes.blocked_by(prefs, 'x.a.example'))
+        self.assertEqual(routes.blocked_by(prefs, 'www.b.example'), 'custom')
+
+    def test_https_filter_does_not_follow_redirects_and_can_be_classified(self):
+        with patch.object(routes.subprocess, 'run', return_value=Mock(returncode=0, stdout=b'a.test\n200')) as run:
+            hosts = routes.fetch_filter('https://lists.example/hosts')
+            self.assertNotIn('--location', run.call_args.args[0])
+        settings = {'enabled': True, 'sources': {'feed': hosts}, 'malware_sources': ['feed']}
+        self.assertEqual(routes.blocked_by(settings, 'www.a.test'), 'malware')
+        for invalid in ('http://lists.example/hosts', 'https://user:pass@lists.example/hosts'):
+            with self.assertRaises(ValueError):
+                routes.fetch_filter(invalid)
+        with patch.object(routes.subprocess, 'run', return_value=Mock(returncode=0, stdout=b'a.test\n302')):
+            with self.assertRaises(ValueError):
+                routes.fetch_filter('https://lists.example/hosts')
 
 
 class Reply(BaseHTTPRequestHandler):
@@ -246,7 +272,7 @@ class Routes(unittest.TestCase):
         self.assertIn('domain:doubleclick.net', block['domain'])
         self.assertNotIn('domain:alexhost.com', block['domain'])
         self.assertEqual(rest[-1]['outboundTag'], 'next-direct')
-        self.assertIn('fakedns', c['inbounds'][1]['sniffing']['destOverride'])
+        self.assertNotIn('fakedns', c['inbounds'][1]['sniffing']['destOverride'])
         self.assertTrue(any(r.get('domain') == ['domain:alexhost.com'] and r['outboundTag'] == 'proxy' for r in rest))
 
     def test_real_xray_protection_before_application_rules(self):
@@ -268,36 +294,3 @@ class Routes(unittest.TestCase):
                                      '-x', f'socks5h://127.0.0.1:{port}', '-o', '/dev/null',
                                      '-w', '%{http_code}', f'http://{host}/'], capture_output=True)
             self.assertEqual(result.stdout, status, host)
-
-    def test_mixed_fake_address_routes_without_visible_hostname(self):
-        direct, vpn = self.server(200), self.server(204)
-        def config(port):
-            c = {'inbounds': [{'tag': 'app-entry', 'protocol': 'socks', 'listen': '127.0.0.1',
-                               'port': port, 'settings': {'udp': False}}],
-                 'outbounds': [{'protocol': 'freedom', 'tag': 'vpn',
-                                'settings': {'redirect': f'127.0.0.1:{vpn}'}}]}
-            group = routes.item('process', 'curl', 'mixed')
-            group['items'] = [routes.item('suffix', 'selected.test', 'vpn')]
-            routes.apply(c, dict(enabled=True, default='direct', items=[group]), tun=True)
-            return c
-        port = self.run_xray(config)
-
-        def resolve(qtype):
-            query = struct.pack('!6H', 31, 0x0100, 1, 0, 0, 0) + b'\x08selected\x04test\0' + struct.pack('!HH', qtype, 1)
-            with socket.create_connection(('127.0.0.1', port), 2) as conn, conn.makefile('rb') as reply:
-                conn.sendall(b'\x05\x01\x00')
-                self.assertEqual(reply.read(2), b'\x05\x00')
-                conn.sendall(b'\x05\x01\x00\x01\x01\x01\x01\x01\x00\x35')
-                self.assertEqual(reply.read(10)[:2], b'\x05\x00')
-                conn.sendall(struct.pack('!H', len(query)) + query)
-                return reply.read(struct.unpack('!H', reply.read(2))[0])
-
-        ip = ipaddress.ip_address(resolve(1)[-4:])
-        self.assertIn(ip, ipaddress.ip_network('198.18.0.0/16'))
-        for qtype in (28, 64, 65):
-            self.assertEqual(struct.unpack_from('!H', resolve(qtype), 6)[0], 0)
-        for host, result in ((str(ip), '204'), ('127.0.0.1', '200')):
-            response = subprocess.run(['/usr/bin/curl', '-q', '--noproxy', '', '-s', '-m', '2',
-                                       '-x', f'socks5h://127.0.0.1:{port}', '-o', '/dev/null',
-                                       '-w', '%{http_code}', f'http://{host}:{direct}/'], capture_output=True)
-            self.assertEqual(response.stdout.decode(), result, host)

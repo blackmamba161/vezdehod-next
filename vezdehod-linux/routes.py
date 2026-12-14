@@ -2,6 +2,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,11 +15,13 @@ DESTINATIONS = ('suffix', 'domain', 'ip')
 ANY_APP = 'Любое приложение'
 TARGETS = {'vpn': 'Через VPN', 'direct': 'Напрямую', 'block': 'Блокировать'}
 MIXED = 'Смешанный'
-FILTERS = {'ads': 'Рекламные сети', 'analytics': 'Метрики и трекеры',
-           'video': 'Видеореклама', 'telemetry': 'Телеметрия'}
+FILTERS = {'ads': 'Рекламные сети', 'analytics': 'Метрики и трекеры', 'video': 'Видеореклама',
+           'telemetry': 'Телеметрия', 'custom': 'Пользовательские списки', 'malware': 'Опасные домены'}
 # Only stock IPv4 link resolvers used by tun-helper, not LAN or arbitrary upstreams.
 LINK_RESOLVERS = ('1.1.1.1', '9.9.9.9', '1.0.0.1', '149.112.112.112',
                   '8.8.8.8', '8.8.4.4', '94.140.14.14', '94.140.15.15')
+DNS_PAIRS = (LINK_RESOLVERS[:2], ('1.1.1.1', '1.0.0.1'), ('9.9.9.9', '149.112.112.112'),
+             LINK_RESOLVERS[4:6], LINK_RESOLVERS[6:])
 GEMINI_PRESET = 'Gemini / Google AI Studio · Chrome'
 GEMINI_DOMAINS = {
     'suffix': ('gemini.google.com', 'aistudio.google.com', 'ai.google.dev'),
@@ -173,7 +176,8 @@ def preview(items, host, process):
         k, v = r['kind'], r['value']
         if k == 'process':
             # Xray strips .exe from rule names only, never from absolute paths.
-            if (v == process if '/' in v else v.removesuffix('.exe') == Path(process).name):
+            if any(name == process if '/' in name else name.removesuffix('.exe') == Path(process).name
+                   for name in (v, *r.get('aliases', []))):
                 return i
         elif ((k == 'domain' and host == v) or
                 (k == 'suffix' and (host == v or host.endswith('.' + v))) or
@@ -192,7 +196,7 @@ def fast_rules(items, default, targets):
     # Xray matches domains before processes in a compound rule. An exception
     # that selects the default only affects domain rules below that exception.
     actions = {r['target'] for r in items} - {default}
-    if len(actions) != 1 or any(r['kind'] == 'ip' or r['target'] == 'mixed' for r in items):
+    if len(actions) != 1 or any(r['kind'] == 'ip' or r['target'] == 'mixed' or r.get('aliases') for r in items):
         return None
     action = actions.pop()
     processes, exceptions, domains, rules = [], [], [], []
@@ -230,54 +234,21 @@ def ordered_rules(items, targets):
     for r in items:
         k, v = r['kind'], r['value']
         if r['target'] == 'mixed':
+            processes = [v, *r.get('aliases', [])]
             for sub in ordered_rules([s for s in r['items'] if s['on']], targets):
-                rules.append({**sub, 'process': [v]})
-            rules.append({'type': 'field', 'inboundTag': ['app-entry'], 'process': [v], **targets[r['default']]})
+                rules.append({**sub, 'process': processes})
+            rules.append({'type': 'field', 'inboundTag': ['app-entry'], 'process': processes, **targets[r['default']]})
             continue
         field, value = {'domain': ('domain', 'full:' + v), 'suffix': ('domain', 'domain:' + v),
                         'ip': ('ip', v), 'process': ('process', v)}[k]
         route = targets[r['target']]
+        values = [value, *r.get('aliases', [])] if field == 'process' else [value]
         if (rules and rules[-1].keys() == {'type', 'inboundTag', field, *route}
                 and route.items() <= rules[-1].items()):
-            rules[-1][field].append(value)
+            rules[-1][field].extend(values)
         else:
-            rules.append({'type': 'field', 'inboundTag': ['app-entry'], field: [value], **route})
+            rules.append({'type': 'field', 'inboundTag': ['app-entry'], field: values, **route})
     return rules
-
-
-def mixed_dns(c, domains, direct, block, items):
-    dns = c.get('dns', {})
-    # Script-based and strict provider DNS cannot accept an injected name server safely.
-    if dns.get('script') or dns.get('disableFallback') or dns.get('disableFallbackIfMatch') or c.get('fakedns'):
-        return []
-    resolvers = [ip for ip in LINK_RESOLVERS
-                 if (match := preview(items, ip, '/usr/lib/systemd/systemd-resolved')) is None
-                 or matched_target(items[match], ip) == 'direct']
-    if not resolvers:
-        return []
-    c['dns'] = dns
-    dns['servers'] = [{'address': 'fakedns', 'domains': domains, 'skipFallback': True},
-                      *(dns.get('servers') or [resolvers[0]])]
-    c['fakedns'] = [{'ipPool': '198.18.0.0/16', 'poolSize': 512}]
-    outs = c['outbounds']
-    tag = 'next-domain-dns'
-    while any(o.get('tag') == tag for o in outs):
-        tag += '-'
-    outs.append({'protocol': 'dns', 'tag': tag, 'settings': {'rules': [
-        {'domain': domains, 'qType': '1', 'action': 'hijack'},
-        # Don't return real addresses or HTTPS/SVCB address hints for mapped names.
-        {'domain': domains, 'qType': '28,64,65', 'action': 'return'},
-        {'action': 'direct'},
-    ]}})
-    # For recovered domains that should go direct, resolve with Xray instead of
-    # asking the system resolver for the same synthetic address again.
-    next(o for o in outs if o.get('tag') == direct['outboundTag'])['streamSettings'] = {
-        'sockopt': {'domainStrategy': 'ForceIP'},
-    }
-    return [
-        {'type': 'field', 'inboundTag': ['app-entry'], 'ip': resolvers, 'port': '53', 'outboundTag': tag},
-        {'type': 'field', 'inboundTag': ['app-entry'], 'ip': ['198.18.0.0/16'], **block},
-    ]
 
 
 @cache
@@ -291,6 +262,64 @@ def filter_library():
     return entries
 
 
+def import_filter(path):
+    with Path(path).open('rb') as source:
+        data = source.read(1024 * 1024 + 1)
+    return parse_filter(data)
+
+
+def fetch_filter(url):
+    parts = urlsplit(url)
+    if parts.scheme != 'https' or not parts.hostname or parts.username or parts.password or parts.fragment:
+        raise ValueError(tr('Нужен HTTPS-адрес списка без логина и пароля.'))
+    try:
+        response = subprocess.run(['/usr/bin/curl', '-q', '-fsS', '--proto', '=https', '--max-time', '15',
+                                   '--noproxy', '*', '--max-filesize', '1048576', '--write-out', '\n%{http_code}',
+                                   '--', url], capture_output=True, timeout=17, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(tr('Не удалось обновить список доменов.')) from exc
+    if response.returncode == 63:
+        raise ValueError(tr('Список должен занимать не больше 1 МБ.'))
+    data, _, status = response.stdout.rpartition(b'\n')
+    if response.returncode or status != b'200':
+        raise ValueError(tr('Не удалось обновить список доменов.'))
+    return parse_filter(data)
+
+
+def parse_filter(data):
+    if len(data) > 1024 * 1024:
+        raise ValueError(tr('Список должен занимать не больше 1 МБ.'))
+    hosts = set()
+    for line in data.decode('utf-8-sig').splitlines():
+        parts = line.partition('#')[0].split()
+        if parts and parts[0] in ('0.0.0.0', '127.0.0.1', '::', '::1'):
+            parts.pop(0)
+        for value in parts:
+            try:
+                ipaddress.ip_address(value)
+            except ValueError:
+                if '.' not in value or any(c in value for c in '/:@?='):
+                    continue
+                try:
+                    hosts.add(domain(value))
+                except ValueError:
+                    continue
+                if len(hosts) > 5000:
+                    raise ValueError(tr('В одном списке допускается до 5000 доменов.'))
+    if not hosts:
+        raise ValueError(tr('В файле нет доменов для блокировки.'))
+    return sorted(hosts)
+
+
+def configured_filters(settings):
+    entries = dict(filter_library())
+    malware = set(settings.get('malware_sources', []))
+    for name, hosts in settings.get('sources', {}).items():
+        for host in hosts:
+            entries.setdefault(host, ('malware' if name in malware else 'custom', 'domain'))
+    return entries
+
+
 def filter_enabled(settings, category):
     return settings.get(category, category != 'telemetry')
 
@@ -299,7 +328,7 @@ def active_filters(settings):
     if not settings.get('enabled'):
         return
     skip = set(settings.get('except', []))
-    for host, (category, kind) in filter_library().items():
+    for host, (category, kind) in configured_filters(settings).items():
         if host not in skip and filter_enabled(settings, category):
             yield host, category, kind
 
@@ -320,7 +349,7 @@ def blocked_by(settings, host):
 def apply(c, policy, tun=False):
     if not policy:
         return
-    if policy.get('enabled'):
+    if policy.get('enabled') or (tun and (policy.get('strict') or policy.get('vpn_dns'))):
         apply_policy(c, policy, tun)
     if not tun:
         return
@@ -340,9 +369,8 @@ def apply(c, policy, tun=False):
                                              'routeOnly': True})
 
 
-def apply_policy(c, policy, tun):
-    routing = c.setdefault('routing', {})
-    original = routing.setdefault('rules', [])
+def vpn_target(c, protected_dns=False):
+    original = c.get('routing', {}).get('rules', [])
     outs = c['outbounds']
     tags = {o.get('tag'): o['protocol'] for o in outs}
     if not outs[0].get('tag'):
@@ -357,6 +385,23 @@ def apply_policy(c, policy, tun):
         elif tags.get(r.get('outboundTag')) not in ('freedom', 'dns') and r.get('outboundTag'):
             vpn = {'outboundTag': r['outboundTag']}
         break
+    if protected_dns:
+        selected = next((o for o in outs if o.get('tag') == vpn.get('outboundTag')), None)
+        if ('outboundTag' not in vpn or not selected or selected['protocol'] not in profiles.PROTOCOLS):
+            raise profiles.Problem(tr('Защита требует профиль с однозначным VPN-выходом.'))
+    return vpn
+
+
+def apply_policy(c, policy, tun):
+    strict = tun and policy.get('strict', False)
+    protected_dns = tun and (strict or policy.get('vpn_dns', False))
+    enabled = policy.get('enabled', False)
+    default = policy['default'] if enabled else 'vpn'
+    routing = c.setdefault('routing', {})
+    original = routing.setdefault('rules', [])
+    vpn = vpn_target(c, protected_dns)
+    outs = c['outbounds']
+    tags = {o.get('tag') for o in outs}
     targets = {'vpn': vpn}
     for name, protocol in [('direct', 'freedom'), ('block', 'blackhole')]:
         tag = 'next-' + name
@@ -364,23 +409,26 @@ def apply_policy(c, policy, tun):
             tag += '-'
         outs.append({'tag': tag, 'protocol': protocol})
         targets[name] = {'outboundTag': tag}
-    items = [r for group in policy['items'] if group['on']
+    if strict:
+        # Never fall back to a physical connection on a process lookup miss.
+        # Keep the existing order and block rules, without editing user data.
+        targets['direct'] = vpn
+    items = [r for group in (policy['items'] if enabled else []) if group['on']
              for r in (group['items'] if group['kind'] == 'any' else (group,)) if r['on']]
-    nested = [s for r in items if r['target'] == 'mixed' for s in r['items'] if s['on']]
-    domains = list(dict.fromkeys(('full:' if r['kind'] == 'domain' else 'domain:') + r['value']
-                                for r in nested if r['kind'] in ('domain', 'suffix')))
-    dns_rules = []
-    # A synthetic destination would obscure the real address from IP conditions.
-    if tun and domains and policy['default'] == 'direct' and not any(r['kind'] == 'ip' for r in items + nested):
-        dns_rules = mixed_dns(c, domains, targets['direct'], targets['block'], items)
-    rules = fast_rules(items, policy['default'], targets)
-    if rules is None:
-        rules = ordered_rules(items, targets)
-    rules.append({'type': 'field', 'inboundTag': ['app-entry'], 'network': 'tcp,udp', **targets[policy['default']]})
-    routing['rules'] = dns_rules + rules + original
+    domains = any(r['kind'] in ('domain', 'suffix') or
+                  (r['target'] == 'mixed' and any(sub['on'] and sub['kind'] in ('domain', 'suffix')
+                                                 for sub in r['items'])) for r in items)
+    rules = []
+    if strict or enabled:
+        rules = fast_rules(items, default, targets)
+        if rules is None:
+            rules = ordered_rules(items, targets)
+    if tun:
+        rules.append({'type': 'field', 'inboundTag': ['app-probe'], 'network': 'tcp,udp', **vpn})
+    if strict or enabled:
+        rules.append({'type': 'field', 'inboundTag': ['app-entry'], 'network': 'tcp,udp', **targets[default]})
+    routing['rules'] = rules + original
     for inbound in c['inbounds']:
-        if inbound['tag'] == 'app-entry' and (domains or any(r['kind'] in ('domain', 'suffix') for r in items)):
+        if inbound['tag'] == 'app-entry' and domains:
             protocols = ['http', 'tls', 'quic']
-            if dns_rules:
-                protocols.append('fakedns')
             inbound['sniffing'] = {'enabled': True, 'destOverride': protocols, 'routeOnly': True}

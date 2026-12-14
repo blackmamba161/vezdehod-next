@@ -63,8 +63,13 @@ jobs:
           lib="$dest/usr/lib/vezdehod-next"
           test -x "$lib/app.py"
           test -x "$lib/bin/xray"
+          test -x "$lib/bin/nextbox"
+          cmp vezdehod-linux/bin/nextbox "$lib/bin/nextbox"
+          cmp vezdehod-linux/core/nextbox/linux.patch "$dest/usr/share/doc/vezdehod-next/core/nextbox/linux.patch"
+          cmp vezdehod-linux/core/nextbox/filter-log.patch "$dest/usr/share/doc/vezdehod-next/core/nextbox/filter-log.patch"
+          cmp vezdehod-linux/core/nextbox/nextlog/log.go "$dest/usr/share/doc/vezdehod-next/core/nextbox/nextlog/log.go"
           test -x "$lib/tun-helper"
-          for file in app.py profiles.py routes.py engine.py tray.py views.py chart.py i18n.py style.css; do
+          for file in app.py profiles.py routes.py engine.py tunnel.py tray.py views.py chart.py i18n.py style.css; do
             cmp "vezdehod-linux/$file" "$lib/$file"
           done
           diff -qr vezdehod-linux/assets "$lib/assets"

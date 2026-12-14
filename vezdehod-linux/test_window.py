@@ -21,10 +21,15 @@ class TestWindow:
         self.subs = [dict(name='Demo', nodes=self.nodes, url='https://example.org')]
         self.index = 0
         self.active_index = None
+        self.active_prefs = {'policy': {}}
         self.state = {'subscriptions': self.subs, 'selected': 'a'}
-        self.prefs = {'stars': ['a'], 'wifi': {'net': 'a'}, 'show_offline': True}
+        self.prefs = {'stars': ['a'], 'wifi': {'net': 'a'}, 'show_offline': True, 'policy': {'items': []}}
         self.busy = self.session = self.cancel = self.ping_sub = None
         self.exiting = False
+        self.health_pending = None
+        self.wake_pending = False
+        self.log_event = Mock()
+        self.notify_connection = Mock()
         self.rows = {}
         self.ping_jobs = {}
         self.probes = Mock()
@@ -35,6 +40,97 @@ class TestWindow:
 
 
 class WindowTests(unittest.TestCase):
+    def test_ip_result_cannot_replace_new_session_address(self):
+        w = TestWindow()
+        w.session = Mock()
+        w.exit_address = '203.0.113.8'
+        old = Future()
+        old.set_result('192.0.2.7')
+        app.Window.ip_ready(w, w.session, object(), old)
+        self.assertEqual(w.exit_address, '203.0.113.8')
+        app.Window.ip_ready(w, w.session, w.session.proc, old)
+        self.assertEqual(w.exit_address, '192.0.2.7')
+
+    def test_copy_subscription_only_on_request(self):
+        w = TestWindow()
+        w.get_clipboard = Mock()
+        app.Window.copy_subscription(w)
+        w.get_clipboard.return_value.set.assert_called_once_with(w.sub['url'])
+        self.assertNotIn(w.sub['url'], w.note.set_text.call_args.args[0])
+
+    def test_tun_recovery_on_exit_or_three_failures(self):
+        for cause in ('transport', 'router', 'checks'):
+            w = TestWindow()
+            w.next_expiry = None
+            w.recover_connection = Mock()
+            w.session = app.Session()
+            w.session.tun_fd = 20
+            w.session.proc = Mock()
+            w.session.proc.poll.return_value = 1 if cause == 'transport' else None
+            w.session.router = Mock()
+            w.session.router.proc.poll.return_value = 1 if cause == 'router' else None
+            if cause == 'checks':
+                for _ in range(3):
+                    w.session.checked(None, 'offline')
+            app.Window.tick(w)
+            w.recover_connection.assert_called_once()
+            self.assertEqual(w.session.tun_fd, 20)
+            w.session.proc.poll.assert_called_once()
+
+    def test_health_status_rejects_stale_check(self):
+        w = TestWindow()
+        w.session = app.Session()
+        w.session.proc = Mock()
+        failed = Future()
+        failed.set_exception(app.Problem('offline'))
+        w.health_pending = failed
+        app.Window.health_ready(w, w.session, object(), failed)
+        self.assertEqual(w.session.failures, 0)
+        w.health_pending = failed
+        app.Window.health_ready(w, w.session, w.session.proc, failed)
+        self.assertEqual(w.session.failures, 1)
+        success = Future()
+        success.set_result((40, {'lookups': 8}, ''))
+        w.health_pending = success
+        app.Window.health_ready(w, w.session, w.session.proc, failed)
+        self.assertIs(w.health_pending, success)
+        app.Window.health_ready(w, w.session, w.session.proc, success)
+        self.assertEqual((w.session.failures, w.session.last_error, w.session.last_delay), (0, '', 40))
+        self.assertEqual(w.session.stats, {'lookups': 8})
+
+    def test_recovery_keeps_saved_primary_and_displays_active_backup(self):
+        w = TestWindow()
+        primary, backup = w.nodes
+        w.subs = [dict(w.sub, nodes=[primary]), dict(w.sub, nodes=[backup])]
+        w.active_index, w.active_node = 0, primary
+        w.active_prefs = {'backup_node': backup['id']}
+        w.session = Mock()
+        w.session.restore.return_value = backup, 42
+        app.Window.recover_connection(w)
+        _, work, done = w.job.call_args.args
+        done(work())
+        w.session.restore.assert_called_once_with(primary, w.active_prefs, backup)
+        self.assertEqual((w.active_index, w.active_node['id'], w.state['selected']), (1, 'b', 'a'))
+
+    @patch('app.GLib.idle_add', side_effect=lambda callback, *args: callback(*args))
+    def test_only_diagnostics_needs_stats_not_the_rule_list(self, _):
+        w = TestWindow()
+        w.stats_pending, w.next_stats = None, 0
+        w.get_visible = Mock(return_value=True)
+        w.stack = Mock()
+        w.stack.get_visible_child_name.return_value = 'rules'
+        w.session = app.Session()
+        w.session.router = Mock()
+        w.session.stats = {'vpn-primary': 40}
+        app.Window.sample_rules(w, w.session, 100)
+        w.probes.submit.assert_not_called()
+        w.stack.get_visible_child_name.return_value = 'settings'
+        w.settings_section = 'diagnostics'
+        app.Window.sample_rules(w, w.session, 100)
+        w.probes.submit.assert_called_once_with(w.session.router.report)
+        w.stats_pending.set_result({'hits': {'4': 2}})
+        self.assertEqual(w.session.stats, {'vpn-primary': 40, 'hits': {'4': 2}})
+
     @patch('app.label')
     @patch('app.save')
     def test_active_subscription_cannot_be_removed(self, save, label):

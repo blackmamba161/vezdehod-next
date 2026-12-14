@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 import concurrent.futures
 import copy
-from collections import Counter
+from collections import Counter, deque
 from functools import lru_cache
 import sys
 import subprocess
@@ -13,15 +13,15 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
 gi.require_version('GdkPixbuf', '2.0')
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
 import i18n
 from i18n import tr
-from engine import ROOT, Session, download, probe
+from engine import ROOT, Session, download, download_speed, exit_ip, exit_ip_info, probe, release_guard, tunnel_health
 from profiles import PING_LIFETIME, Problem, best_node, display_name, load, ping_order, recent, save
 from tray import Traffic, Tray, volume, rate, proxy_counts
 from chart import gauge, texture
-from views import (RulesView, action_button, box, button, clickable, icon_label, label, language_dropdown,
+from views import (RulesView, action_button, box, button, clickable, diagnostic_text, icon_label, label, language_dropdown,
                    page_heading, preferences, settings_page, wifi_id)
 
 
@@ -117,6 +117,20 @@ class Window(Gtk.ApplicationWindow):
         self.traffic = Traffic()
         self.tray = None
         self.session = self.busy = self.cancel = None
+        self.health_pending = self.ip_pending = None
+        self.speed_pending = None
+        self.stats_pending = None
+        self.next_stats = 0
+        self.events = deque(maxlen=20)
+        self.filter_logged = None
+        self.filter_details = []
+        self.filter_log_router = None
+        self.primary_pending = None
+        self.next_primary = 0
+        self.subscription_attempts = {}
+        self.sleep_signal = None
+        self.wake_pending = False
+        self.exit_address = self.exit_network = ''
         # Linux parent-death signals follow the spawning thread, not just its process.
         self.worker = concurrent.futures.ThreadPoolExecutor(1)
         self.probes = concurrent.futures.ThreadPoolExecutor(4)
@@ -149,6 +163,9 @@ class Window(Gtk.ApplicationWindow):
         self.tray = Tray(self.tray_action)
         self.update_tray()
         GLib.timeout_add_seconds(1, self.tick)
+        Gio.bus_get(Gio.BusType.SYSTEM, None, self.watch_sleep)
+        if self.prefs.get('connect_start') and self.sub and self.selected(self.sub):
+            GLib.idle_add(self.toggle)
 
     def change_language(self, index):
         code = list(i18n.LANGUAGES)[index]
@@ -168,7 +185,8 @@ class Window(Gtk.ApplicationWindow):
         self.brand.set_text(tr('Вездеход'))
         self.language_picker.set_tooltip_text(tr('Язык интерфейса'))
         self.row_cache = {}
-        self.stack = Gtk.Stack(hexpand=True, vexpand=True, transition_type=Gtk.StackTransitionType.NONE)
+        self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=False, vhomogeneous=False,
+                               transition_type=Gtk.StackTransitionType.NONE)
         self.nav.set_stack(self.stack)
         layout = box(spacing=0)
         self.set_child(layout)
@@ -205,13 +223,28 @@ class Window(Gtk.ApplicationWindow):
         self.board.set_visible(False)
         artwork.add_overlay(self.board)
         side.append(artwork)
+        state_line = box(spacing=8, style='state-line')
+        state_line.set_halign(Gtk.Align.CENTER)
+        self.state_dot = label('●', 'state-dot')
         self.status = label(tr('Отключено'), 'status')
-        self.status.set_halign(Gtk.Align.CENTER)
-        side.append(self.status)
+        state_line.append(self.state_dot)
+        state_line.append(self.status)
+        side.append(state_line)
+        active = box(spacing=8, style='active-server')
+        active.set_halign(Gtk.Align.CENTER)
+        self.current_flag = Gtk.Image(pixel_size=24)
+        active.append(self.current_flag)
         self.current = label('', 'current')
         self.current.set_ellipsize(Pango.EllipsizeMode.END)
-        self.current.set_max_width_chars(26)
-        side.append(self.current)
+        self.current.set_max_width_chars(20)
+        active.append(self.current)
+        self.current_protocol = label('', 'current-protocol')
+        active.append(self.current_protocol)
+        side.append(active)
+        self.current_meta = label('', 'current-meta')
+        self.current_meta.set_ellipsize(Pango.EllipsizeMode.END)
+        self.current_meta.set_max_width_chars(29)
+        side.append(self.current_meta)
         self.idle_panel = box(True, 6, 'idle-panel')
         self.idle_panel.set_vexpand(True)
         self.idle_panel.set_valign(Gtk.Align.CENTER)
@@ -227,6 +260,24 @@ class Window(Gtk.ApplicationWindow):
             self.idle_panel.append(jump)
         side.append(self.idle_panel)
         self.timer = label('00:00:00', 'clock')
+        self.ip_button = button('', self.lookup_ip, style='ip-address')
+        self.ip_button.set_halign(Gtk.Align.CENTER)
+        self.ip_button.set_tooltip_text(tr('Запросить IP выхода через профиль на api64.ipify.org'))
+        self.address_bar = address = box(spacing=3, style='address-bar')
+        address.append(Gtk.Image(icon_name='vz-globe-symbolic', pixel_size=16))
+        self.ip_button.set_hexpand(True)
+        self.ip_button.set_halign(Gtk.Align.FILL)
+        self.ip_button.set_child(label('', 'ip-value', True))
+        address.append(self.ip_button)
+        self.ip_copy = button(tr('Копировать IP'), self.copy_ip, 'edit-copy-symbolic', 'mini')
+        self.ip_hide = button(tr('Скрыть IP'), self.hide_ip, 'view-conceal-symbolic', 'mini')
+        address.append(self.ip_hide)
+        address.append(self.ip_copy)
+        side.append(address)
+        self.ip_network = label('', 'ip-network')
+        self.ip_network.set_ellipsize(Pango.EllipsizeMode.END)
+        self.ip_network.set_max_width_chars(28)
+        side.append(self.ip_network)
         side.append(self.timer)
         self.graph_slot = graph_slot = Gtk.Overlay(vexpand=True)
         graph_slot.set_size_request(-1, 44)
@@ -241,9 +292,8 @@ class Window(Gtk.ApplicationWindow):
         self.total = label('', 'total')
         side.append(self.rates)
         side.append(self.total)
-        self.mode = Gtk.DropDown.new_from_strings([tr('Системный VPN · TUN'), tr('Локальный SOCKS5')])
+        self.mode = Gtk.DropDown.new_from_strings(['VPN · TUN', 'SOCKS5'])
         self.mode.set_selected(int(self.state['mode'] == 'socks'))
-        self.mode.connect('notify::selected', self.mode_changed)
         overlay = Gtk.Overlay(hexpand=True)
         layout.append(overlay)
         overlay.set_child(self.stack)
@@ -293,6 +343,10 @@ class Window(Gtk.ApplicationWindow):
         meta.append(self.summary)
         meta.append(self.expiry)
         subscription.append(meta)
+        self.rename = button(tr('Переименовать подписку'), self.rename_dialog, 'document-edit-symbolic', 'tool')
+        self.copy_link = button(tr('Копировать ссылку подписки'), self.copy_subscription, 'edit-copy-symbolic', 'tool')
+        bar.append(self.rename)
+        bar.append(self.copy_link)
         self.refresh = button(tr('Обновить подписку'), self.download, 'view-refresh-symbolic', 'tool')
         bar.append(self.refresh)
         self.remove = button(tr('Удалить подписку'), self.remove_dialog, 'user-trash-symbolic', 'tool')
@@ -325,7 +379,7 @@ class Window(Gtk.ApplicationWindow):
         for title, width in [(tr('Протокол'), 115), (tr('Транспорт'), 164), (tr('Пинг'), 116)]:
             heading = column(title, width, 'caption')
             if title == tr('Пинг'):
-                heading.set_xalign(.65)
+                heading.set_xalign(.95)
             columns.append(heading)
         main.append(columns)
         self.scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -385,7 +439,10 @@ class Window(Gtk.ApplicationWindow):
 
     def persist(self):
         save(self.prefs, 'preferences.json')
-        if self.session and any(self.active_prefs[k] != self.prefs[k] for k in ('policy', 'mtu', 'port', 'dns')):
+        network = ('policy', 'mtu', 'mtu_auto', 'port', 'stack', 'ipv6', 'udp', 'kill', 'interval',
+                   'health_errors', 'backup_node', 'return_primary')
+        if self.session and any(self.active_prefs.get(k) != self.prefs.get(k) for k in
+                                set(network) | {k for k in self.prefs if k.startswith('dns')}):
             self.note.set_text(tr('Сетевые изменения применятся при переподключении.'))
         self.controls()
 
@@ -420,7 +477,7 @@ class Window(Gtk.ApplicationWindow):
         self.row_cache = {k: v for k, v in self.row_cache.items() if k in valid}
         self.index = i
         self.changing = True
-        self.combo.set_model(Gtk.StringList.new([display_name(s)[:24] for s in self.subs]))
+        self.combo.set_model(Gtk.StringList.new([display_name(s)[:40] for s in self.subs]))
         self.combo.set_selected(i)
         self.changing = False
         self.change_sub(self.combo, None)
@@ -458,6 +515,7 @@ class Window(Gtk.ApplicationWindow):
             return
         session, old = self.session, self.active_node
         mode, prefs = self.state['mode'], self.active_prefs
+        self.exit_address = self.exit_network = ''
 
         def switched(delay):
             self.active_node, self.active_index = node, self.index
@@ -473,31 +531,164 @@ class Window(Gtk.ApplicationWindow):
 
     def disconnected(self, *_):
         self.session = self.active_node = self.active_index = None
+        self.exit_address = self.exit_network = ''
+        self.wake_pending = False
+        self.filter_logged = None
+        self.filter_details = []
+        self.filter_log_router = None
         if self.sub and not self.selected(self.sub):
             self.remember(best_node(self.sub['nodes']))
-
-    def mode_changed(self, *_):
-        self.state['mode'] = self.prefs['mode'] = 'socks' if self.mode.get_selected() else 'tun'
-        save(self.prefs, 'preferences.json')
-        self.note.set_text('')
-        self.controls()
 
     def copy_address(self):
         prefs = self.active_prefs if self.session else self.prefs
         self.get_clipboard().set(f"127.0.0.1:{prefs['port']}")
         self.note.set_text(tr('Адрес SOCKS5 скопирован'))
 
+    def copy_subscription(self):
+        if self.sub and self.sub.get('url'):
+            self.get_clipboard().set(self.sub['url'])
+            self.note.set_text(tr('Ссылка скопирована. Не передавай её посторонним.'))
+
+    def rename_dialog(self):
+        sub = self.sub
+        entry = Gtk.Entry(text=sub['name'], max_length=64)
+
+        def commit(*_):
+            name = ' '.join(entry.get_text().split())
+            if not name or '://' in name:
+                self.note.set_text(tr('Введи название без ссылки.'))
+                return
+            if self.sub is sub:
+                sub['name'] = name
+                save(self.state)
+                self.choose_subscription(self.index)
+
+        entry.connect('activate', commit)
+        self.dialog(tr('Переименовать подписку'), tr('Сохранить'), entry, commit)
+        entry.select_region(0, -1)
+
+    def lookup_ip(self):
+        session = self.session
+        if not session or not session.endpoint or self.ip_pending or self.busy:
+            return
+        proc = session.proc
+        self.exit_address = self.exit_network = ''
+        lookup = exit_ip_info if self.prefs.get('ip_location') else exit_ip
+        self.ip_pending = self.probes.submit(lookup, *session.endpoint)
+        self.ip_pending.add_done_callback(lambda future: GLib.idle_add(self.ip_ready, session, proc, future))
+        self.controls()
+
+    def measure_speed(self):
+        session = self.session
+        if self.busy or self.speed_pending or not session or not session.endpoint:
+            return
+        proc = session.proc
+        self.speed_pending = self.probes.submit(download_speed, *session.endpoint)
+        self.speed_pending.add_done_callback(lambda future: GLib.idle_add(self.speed_ready, session, proc, future))
+        self.note.set_text(tr('Измерение скачивания через VPN…'))
+        self.controls()
+
+    def speed_ready(self, session, proc, future):
+        self.speed_pending = None
+        if self.exiting:
+            return
+        if self.session is session and session.proc is proc and not self.busy:
+            try:
+                session.last_speed = future.result()
+            except (Problem, OSError, subprocess.SubprocessError):
+                session.last_speed = None
+                self.note.set_text(tr('Не удалось измерить скорость скачивания.'))
+        self.controls()
+
+    def copy_ip(self):
+        if self.exit_address:
+            self.get_clipboard().set(self.exit_address)
+
+    def hide_ip(self):
+        self.exit_address = self.exit_network = ''
+        self.controls()
+
+    def log_event(self, message):
+        # Feed this only fixed status strings, never profile names or endpoints.
+        if not self.events or self.events[-1][1] != message:
+            self.events.append((time.strftime('%H:%M:%S'), message))
+
+    def log_filter_activity(self, session):
+        if not self.prefs.get('filter_events'):
+            self.filter_logged = None
+            return
+        current = session.filter_blocks
+        if self.filter_logged and self.filter_logged[0] is session.router and self.filter_logged[1] < current:
+            self.log_event(tr('Фильтры: {} новых блокировок без DNS', current - self.filter_logged[1]))
+        self.filter_logged = session.router, current
+
+    def filter_logging(self, active):
+        self.prefs['filter_details'] = active
+        if self.session:
+            self.active_prefs['filter_details'] = active
+        self.filter_details = []
+        if self.session and self.session.router:
+            router = self.session.router
+            future = self.worker.submit(router.set_filter_logging, active)
+            def finish(result):
+                if self.exiting or not self.session or self.session.router is not router:
+                    return
+                try:
+                    result.result()
+                except (Problem, OSError):
+                    self.note.set_text(tr('Не удалось изменить журнал фильтра.'))
+                self.next_stats = 0
+            future.add_done_callback(lambda result: GLib.idle_add(finish, result))
+        self.persist()
+
+    def notify_connection(self, message, preference='notifications'):
+        self.log_event(message)
+        if self.prefs.get(preference):
+            notice = Gio.Notification.new(tr('Вездеход Next'))
+            notice.set_body(message)
+            self.get_application().send_notification(preference, notice)
+
+    def ip_ready(self, session, proc, future):
+        self.ip_pending = None
+        if self.exiting:
+            return
+        if self.session is session and session.proc is proc and not self.busy:
+            try:
+                result = future.result()
+                self.exit_address, self.exit_network = result if isinstance(result, tuple) else (result, '')
+            except (Problem, OSError, subprocess.SubprocessError, ValueError):
+                self.note.set_text(tr('Не удалось определить IP выхода.'))
+        self.controls()
+
     def controls(self):
+        self.sync_connection()
         idle = not self.busy and not self.session
         current = self.active_prefs if self.session else self.prefs
         policy = current['policy']
         live = bool(self.session)
         tun = self.state['mode'] == 'tun'
         self.mode_info.set_text(tr('Системный VPN · TUN') if tun else tr('Локальный SOCKS5'))
-        self.route_info.set_text(tr('По правилам') if policy['enabled'] else tr('Маршруты подписки'))
+        self.route_info.set_text(tr('По правилам') if policy['enabled'] else
+                                 tr('Весь трафик TUN через VPN') if tun else tr('Маршруты подписки'))
+        if tun and policy.get('strict'):
+            self.route_info.set_text(tr('Строгий режим TUN'))
+        show_ip = live and tun and self.prefs.get('sidebar_ip', True)
+        self.address_bar.set_visible(show_ip)
+        self.ip_button.set_sensitive(live and bool(self.session.endpoint) and not self.ip_pending and not self.busy)
+        self.ip_button.get_child().set_text(self.exit_address or ('…' if self.ip_pending else tr('Показать IP выхода')))
+        self.ip_button.set_tooltip_text(tr('Запросить IP выхода, страну и провайдера через ipwho.is') if
+                                        self.prefs.get('ip_location') else
+                                        tr('Запросить IP выхода через профиль на api64.ipify.org'))
+        self.ip_network.set_visible(show_ip and bool(self.exit_address and self.exit_network) and self.prefs.get('ip_location', False))
+        self.ip_network.set_text(self.exit_network)
+        self.ip_network.set_tooltip_text(self.exit_network)
+        for control in (self.ip_copy, self.ip_hide):
+            control.set_visible(show_ip and bool(self.exit_address))
         self.idle_panel.set_visible(not live)
+        show_stats = live and self.prefs.get('sidebar_stats', True)
         for w in (self.timer, self.graph_slot, self.rates, self.total):
-            w.set_visible(live)
+            w.set_visible(show_stats)
+        self.graph_slot.set_visible(live and (not tun or (show_stats and self.prefs.get('sidebar_chart', True))))
         self.copy_proxy.set_visible(live and not tun)
         self.graph.set_visible(live and tun and len(self.traffic.history) >= 2)
         self.board.set_visible(live and not self.downhill)
@@ -508,14 +699,34 @@ class Window(Gtk.ApplicationWindow):
         node = self.current_node()
         delay = node.get('ms') if node and recent(node) else None
         title = node['name'] if node else tr('Нет сервера')
+        meta = protocol = ''
         if live:
-            title = display_name(self.subs[self.active_index]) + ' · ' + title
-        self.current.set_text(title + ('  ·  ' + tr('{} мс', delay) if delay else ''))
-        self.current.set_tooltip_text(ping_text(node) if node else None)
+            meta = display_name(self.subs[self.active_index])
+            outbounds = node.get('config', {}).get('outbounds', [])
+            if outbounds:
+                protocol = outbounds[0]['protocol'].upper()
+                if protocol == 'HYSTERIA' and 'Hysteria2' in title:
+                    protocol = 'Hysteria2'
+        flag = FLAGS.search(title)
+        image = flag_image(flag.group()) if flag else None
+        self.current_flag.set_visible(bool(image))
+        if image:
+            self.current_flag.set_from_pixbuf(image)
+        caption = location(node) if image else title
+        if protocol and caption.casefold().endswith(f'[{protocol.casefold()}]'):
+            caption = caption[:-(len(protocol) + 2)].rstrip()
+        self.current.set_text(caption)
+        self.current_protocol.set_text(protocol or (tr('{} мс', delay) if delay else ''))
+        self.current_protocol.set_visible(bool(protocol or delay))
+        self.current.set_tooltip_text(title + '\n' + ping_text(node) if node else None)
+        self.current_meta.set_text(meta)
+        self.current_meta.set_visible(bool(meta))
+        self.current_meta.set_tooltip_text(meta)
         self.power.set_sensitive(bool(node) and not self.busy)
         self.power.set_tooltip_text(tr('Отключить') if self.session else tr('Подключить'))
         self.power.update_property([Gtk.AccessibleProperty.LABEL], [self.power.get_tooltip_text()])
-        moving = self.busy in (tr('Подключение…'), tr('Отключение…'), tr('Переключение…'))
+        moving = self.busy in (tr('Подключение…'), tr('Отключение…'), tr('Переключение…'),
+                               tr('Восстановление соединения…'))
         if moving:
             self.power.add_css_class('moving')
         else:
@@ -543,7 +754,43 @@ class Window(Gtk.ApplicationWindow):
             if self.traffic.history or self.traffic.previous:
                 self.traffic = Traffic()
                 self.graph.set_paintable(texture([], self.prefs['light'], self.downhill))
+        self.status.remove_css_class('warning')
+        if live and tun and self.session.last_error and not moving:
+            self.status.remove_css_class('ok')
+            self.status.add_css_class('warning')
+            self.status.set_text(tr('Проверка не прошла') if self.session.proc else tr('Нет связи · повтор'))
+        elif live and tun and policy.get('strict') and not moving:
+            self.status.set_text(tr('Строгий режим TUN'))
+        self.state_dot.set_css_classes(['state-dot', 'warning' if self.status.has_css_class('warning') else
+                                        'busy' if moving else 'online' if live else 'offline'])
+        if live and tun and self.session.router:
+            self.log_filter_activity(self.session)
+            self.filter_status.set_text(tr('Срабатывания фильтра без DNS: {}', self.session.filter_blocks))
+        else:
+            self.filter_status.set_text(tr('Проверка доступна при подключённом TUN.'))
+        if self.filter_log_router is not (self.session.router if live and tun else None):
+            self.filter_details = []
+            self.filter_log_router = self.session.router if live and tun else None
+        self.filter_detail_switch.set_sensitive(not self.busy)
+        self.filter_detail_view.set_visible(self.prefs.get('filter_details', False))
+        details = []
+        for event in self.filter_details:
+            when = time.strftime('%H:%M:%S', time.localtime(event['time']))
+            channel = 'DNS' if event['kind'] == 'dns' else 'TUN'
+            details.append(f"{when}  {channel}  {event['domain']}")
+        self.filter_detail_view.get_buffer().set_text('\n'.join(details) if details else tr('Пока нет записей.'))
+        self.diagnostic.set_text(diagnostic_text(self.session if tun else None, self.events))
+        self.update_diagnostics(self.session if tun else None)
+        self.check_now.set_sensitive(live and tun and not self.busy and not self.health_pending and bool(self.session.proc))
+        self.dns_check.set_sensitive(self.check_now.get_sensitive())
+        self.inspect_ip.set_sensitive(self.ip_button.get_sensitive())
+        self.speed_test.set_sensitive(live and tun and bool(self.session.endpoint) and not self.busy and not self.speed_pending)
+        self.release_guard_button.set_sensitive(idle)
+        self.refresh_backup()
         self.combo.set_sensitive(bool(self.sub) and not self.busy)
+        self.combo.set_tooltip_text(display_name(self.sub) if self.sub else None)
+        self.rename.set_sensitive(bool(self.sub) and not self.busy)
+        self.copy_link.set_sensitive(bool(self.sub and self.sub.get('url')) and not self.busy)
         self.refresh.set_sensitive(bool(self.sub) and not self.busy)
         self.remove.set_sensitive(self.can_remove())
         self.remove.set_tooltip_text(tr('Активную подписку удалить нельзя') if self.index == self.active_index
@@ -560,13 +807,40 @@ class Window(Gtk.ApplicationWindow):
             self.row_controls(ident, row)
         self.update_tray()
 
+    def update_diagnostics(self, session):
+        data = session.stats if session else {}
+        self.diagnostic_summary.set_text(self.status.get_text() if session else tr('Проверка доступна при подключённом TUN.'))
+        for key, widget in self.dns_values.items():
+            ms = data.get(key)
+            widget.set_text('—' if ms is None else tr('Нет ответа') if ms < 0 else tr('{} мс', ms))
+            widget.set_css_classes(['metric-value', 'unknown' if ms is None else 'bad' if ms < 0 else 'good'])
+        for key, widget in self.network_values.items():
+            value = data.get(key)
+            if key == 'ip':
+                text = self.exit_address if session else ''
+            elif key == 'provider':
+                text = self.exit_network if session and self.exit_address and self.prefs.get('ip_location') else ''
+            elif key == 'https':
+                text = tr('{} мс', session.last_delay) if session and session.last_delay is not None else ''
+            else:
+                text = tr('Работает') if value is True else tr('Нет ответа') if value is False else ''
+            widget.set_text(text or '—')
+            widget.set_tooltip_text(text or None)
+            widget.set_css_classes(['metric-value', 'good' if value is True else 'bad' if value is False else 'unknown'])
+        for key, widget in self.process_values.items():
+            number = data.get(key)
+            if key == 'recognized' and 'lookups' in data:
+                number = max(0, data['lookups'] - data.get('misses', 0))
+            widget.set_text('—' if number is None else f'{number:,}'.replace(',', ' '))
+
     def row_controls(self, ident, row):
-        selected = ident == self.state['selected'] and (not self.session or self.index == self.active_index)
-        state = (not self.busy, bool(self.session), selected)
+        selected = (self.index == self.active_index and ident == self.active_node['id'] if self.session
+                    else ident == self.state['selected'])
+        state = (not self.busy, bool(self.session and not self.session.last_error), selected)
         if row.control_state == state:
             return
         row.set_sensitive(not self.busy)
-        row.connected.set_visible(selected and bool(self.session))
+        row.connected.set_visible(selected and state[1])
         row.control_state = state
         if state[2]:
             row.add_css_class('selected')
@@ -670,7 +944,9 @@ class Window(Gtk.ApplicationWindow):
                 bars.append(bar)
             latency.append(bars)
             slot = Gtk.Stack(hexpand=True, transition_type=Gtk.StackTransitionType.NONE)
+            slot.set_margin_end(6)
             ms = label('', 'latency')
+            ms.set_xalign(1)
             slot.add_named(ms, 'value')
             radar = Gtk.Overlay(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
             radar.set_size_request(40, 40)
@@ -821,7 +1097,7 @@ class Window(Gtk.ApplicationWindow):
 
         def finish(value, error):
             self.busy = None
-            if error and self.session and self.session.proc is None:
+            if error and self.session and self.session.proc is None and self.session.tun_fd is None:
                 self.disconnected()
             if subscription:
                 self.loading.stop()
@@ -949,9 +1225,17 @@ class Window(Gtk.ApplicationWindow):
         if self.session:
             self.job(tr('Отключение…'), self.session.stop, self.disconnected)
             return
-        node = self.selected(self.sub)
+        node = self.selected(self.sub) if self.sub else None
+        if node is None:
+            return
+        if self.prefs.get('fastest'):
+            wifi = self.prefs['wifi'].get(wifi_id()) if self.prefs['wifi'] else None
+            measured = [n for n in self.sub['nodes'] if recent(n) and n.get('ms')]
+            if measured and node['id'] != wifi:
+                node = best_node(measured)
         session = Session()
         self.active_prefs = copy.deepcopy(self.prefs)
+        self.active_prefs['rule_nodes'] = {n['id']: n for sub in self.subs for n in sub['nodes']}
 
         def connect():
             try:
@@ -963,13 +1247,181 @@ class Window(Gtk.ApplicationWindow):
         def connected(delay):
             self.session = session
             self.active_node, self.active_index = node, self.index
+            if self.state['selected'] != node['id']:
+                self.remember(node)
             self.traffic = Traffic()
             self.started = time.monotonic()
             node.update(ms=delay, checked=time.time())
             self.result(node)
             self.update_summary()
+            self.notify_connection(tr('Подключение установлено'))
             self.note.set_text(tr('HTTPS проверен  ·  {} мс', delay))
         self.job(tr('Подключение…'), connect, connected)
+
+    def watch_sleep(self, _, result):
+        if self.exiting:
+            return
+        try:
+            bus = Gio.bus_get_finish(result)
+        except GLib.Error:
+            return
+        ident = bus.signal_subscribe('org.freedesktop.login1', 'org.freedesktop.login1.Manager', 'PrepareForSleep',
+                                     '/org/freedesktop/login1', None, Gio.DBusSignalFlags.NONE, self.sleep_changed)
+        network = bus.signal_subscribe('org.freedesktop.NetworkManager', 'org.freedesktop.DBus.Properties',
+                                       'PropertiesChanged', '/org/freedesktop/NetworkManager',
+                                       'org.freedesktop.NetworkManager', Gio.DBusSignalFlags.NONE, self.network_changed)
+        self.sleep_signal = bus, ident, network
+
+    def network_changed(self, _bus, _sender, _path, _interface, _signal, parameters):
+        _, changed, _ = parameters.unpack()
+        if (self.session and self.session.tun_fd is not None and self.prefs.get('check_network', True)
+                and changed.get('PrimaryConnection', '/') != '/'):
+            self.wake_pending = True
+
+    def sleep_changed(self, _bus, _sender, _path, _interface, _signal, parameters):
+        if not parameters.unpack()[0] and self.session and self.session.tun_fd is not None:
+            self.wake_pending = self.prefs.get('restore_wake', True)
+
+    def clear_guard(self):
+        if self.session is None and not self.busy:
+            self.job(tr('Снятие защиты…'), release_guard, lambda _: self.note.set_text(tr('Защита снята')))
+
+    def check_connection(self, query=True, wake=False):
+        session = self.session
+        if self.busy or self.health_pending or not session or not session.endpoint or not session.router:
+            return
+        proc = session.proc
+        prefs = self.active_prefs
+        capture_ipv6 = session.guard or prefs['policy'].get('strict', False) or prefs.get('ipv6') in ('vpn', 'block')
+        self.health_pending = self.probes.submit(tunnel_health, session.endpoint, capture_ipv6,
+                                                 prefs['dns'], session.router, query)
+        self.health_pending.add_done_callback(lambda future: GLib.idle_add(self.health_ready, session, proc, future, wake))
+        self.check_now.set_sensitive(False)
+        self.dns_check.set_sensitive(False)
+
+    def health_ready(self, session, proc, future, wake=False):
+        if self.health_pending is not future:
+            return
+        self.health_pending = None
+        if self.exiting:
+            return
+        if self.session is session and session.proc is proc and not self.busy:
+            try:
+                delay, session.stats, error = future.result()
+                if error:
+                    self.exit_address = self.exit_network = ''
+                if error != session.last_error:
+                    self.log_event(tr('Проверка не прошла') if error else tr('Проверки снова проходят'))
+                session.checked(delay, error)
+            except (Problem, OSError, subprocess.SubprocessError, ValueError) as exc:
+                self.exit_address = self.exit_network = ''
+                session.checked(None, str(exc) if isinstance(exc, Problem) else tr('Проверка не прошла'))
+            if wake and session.last_error:
+                session.failures = self.active_prefs.get('health_errors', 3)
+        self.controls()
+
+    def recover_connection(self):
+        session, node, prefs = self.session, self.active_node, self.active_prefs
+        configured = prefs.get('backup_node')
+        alternate_id = self.state['selected'] if configured == node['id'] else configured
+        choices = ((i, candidate) for i, sub in enumerate(self.subs) for candidate in sub['nodes'])
+        alternate_index, alternate = next(((i, n) for i, n in choices if n['id'] == alternate_id), (None, None))
+        previous_index = self.active_index
+        self.exit_address = self.exit_network = ''
+        session.last_error = tr('Восстановление соединения…')
+        self.notify_connection(session.last_error, 'notify_loss')
+
+        def restored(value):
+            active, delay = value
+            self.active_node = active
+            self.active_index = previous_index if active is node else alternate_index
+            self.started = time.monotonic()
+            self.wake_pending = False
+            self.next_primary = self.started + 180
+            active.update(ms=delay, checked=time.time())
+            self.result(active)
+            self.update_summary()
+            self.notify_connection(tr('Подключение установлено') if active is node else tr('Подключён резервный сервер'))
+            self.note.set_text(tr('Соединение восстановлено · {} мс', delay) if active is node else
+                               tr('Переключено на сервер: {} · {} мс', active['name'], delay))
+
+        self.job(tr('Восстановление соединения…'), lambda: session.restore(node, prefs, alternate), restored)
+
+    def check_primary(self):
+        session, previous = self.session, self.active_node
+        ident = self.state['selected']
+        if (not self.active_prefs.get('return_primary') or self.primary_pending or session.last_error or
+                ident == previous['id'] or time.monotonic() < self.next_primary):
+            return
+        primary = next(((i, n) for i, sub in enumerate(self.subs) for n in sub['nodes'] if n['id'] == ident), None)
+        if primary is None:
+            return
+        self.next_primary = time.monotonic() + 180
+        index, node = primary
+        proc = session.proc
+        self.primary_pending = self.probes.submit(probe, node, direct=True)
+
+        def ready(future):
+            self.primary_pending = None
+            if self.exiting or self.busy or self.session is not session or session.proc is not proc:
+                return
+            # The subscription can have been replaced while the probe ran.
+            if index >= len(self.subs) or not any(n is node for n in self.subs[index]['nodes']):
+                return
+            try:
+                future.result()
+            except (Problem, OSError, subprocess.SubprocessError):
+                return
+
+            def switched(delay):
+                self.active_node, self.active_index = node, index
+                self.exit_address = self.exit_network = ''
+                self.started = time.monotonic()
+                node.update(ms=delay, checked=time.time())
+                self.result(node)
+                self.notify_connection(tr('Восстановлен основной сервер'))
+                self.note.set_text(tr('Восстановлен основной сервер'))
+
+            self.job(tr('Переключение…'), lambda: session.switch(node, previous, 'tun', self.active_prefs, verified=True),
+                     switched)
+
+        self.primary_pending.add_done_callback(lambda future: GLib.idle_add(ready, future))
+
+    def sample_rules(self, session, now):
+        if self.stats_pending or self.health_pending or now < self.next_stats:
+            return
+        tab = self.stack.get_visible_child_name()
+        visible = (self.get_visible() and tab == 'settings' and
+                   getattr(self, 'settings_section', '') in ('filters', 'diagnostics'))
+        if not visible and not self.prefs.get('filter_events'):
+            return
+        router = session.router
+        read_events = (self.prefs.get('filter_details', False) and tab == 'settings' and
+                       getattr(self, 'settings_section', '') == 'filters')
+        self.next_stats = now + 3
+        def with_events():
+            return router.report(), router.filter_log()
+        self.stats_pending = self.probes.submit(with_events if read_events else router.report)
+
+        def finish(future):
+            self.stats_pending = None
+            if self.exiting or self.busy or self.session is not session or session.router is not router:
+                return
+            try:
+                result = future.result()
+                if read_events:
+                    stats, domains = result
+                    if self.prefs.get('filter_details', False):
+                        self.filter_details = domains
+                        self.filter_log_router = router
+                else:
+                    stats = result
+                session.stats.update(stats)
+            except (Problem, OSError, ValueError):
+                return
+            self.controls()
+
+        self.stats_pending.add_done_callback(lambda future: GLib.idle_add(finish, future))
 
     def tick(self):
         if not self.busy and self.next_expiry and time.time() >= self.next_expiry:
@@ -982,28 +1434,57 @@ class Window(Gtk.ApplicationWindow):
                 self.sort_results()
                 self.controls()
         if self.session and not self.busy:
-            if self.session.proc.poll() is not None:
+            session = self.session
+            if session.tun_fd is not None:
+                now = time.monotonic()
+                dead = session.proc is not None and (session.proc.poll() is not None or not session.router or
+                                                    session.router.proc.poll() is not None)
+                limit = self.active_prefs.get('health_errors', 3)
+                if dead or (session.proc is None and now >= session.next_check) or session.failures >= limit:
+                    session.failures = 0
+                    self.recover_connection()
+                    return True
+                if session.proc is None:
+                    return True
+                if self.wake_pending and not self.health_pending:
+                    self.wake_pending = False
+                    self.check_connection(query=False, wake=True)
+                elif self.active_prefs['policy'].get('monitor', True) and now >= session.next_check:
+                    self.check_connection(query=False)
+                if self.active_prefs.get('return_primary'):
+                    self.check_primary()
+                self.sample_rules(session, now)
+            elif session.proc.poll() is not None:
                 self.session.stop()
                 self.disconnected()
                 self.note.set_text(tr('Соединение прервано: Xray остановился.'))
                 self.present()
                 self.controls()
-            else:
-                seconds = int(time.monotonic() - self.started)
-                self.timer.set_text(f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}')
-                if self.state['mode'] == 'tun':
-                    self.rates.set_text(self.traffic.sample())
-                    self.graph.set_visible(len(self.traffic.history) >= 2)
-                    self.total.set_text(f'↓ {volume(self.traffic.received)}          ↑ {volume(self.traffic.sent)}')
-                    if self.get_visible():
-                        self.show_speed(self.traffic.down)
-                        self.graph.set_paintable(texture(self.traffic.history, self.prefs['light'], self.downhill))
-                    self.update_tray()
-                elif self.get_visible() and not self.proxy_pending:
-                    self.proxy_pending = True
-                    session = self.session
-                    future = self.worker.submit(proxy_counts, self.active_prefs['port'])
-                    future.add_done_callback(lambda f: GLib.idle_add(self.proxy_speed, session, f.result()))
+                return True
+            seconds = int(time.monotonic() - self.started)
+            self.timer.set_text(f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}')
+            if self.state['mode'] == 'tun':
+                self.rates.set_text(self.traffic.sample())
+                self.graph.set_visible(len(self.traffic.history) >= 2)
+                self.total.set_text(f'↓ {volume(self.traffic.received)}          ↑ {volume(self.traffic.sent)}')
+                if self.get_visible():
+                    self.show_speed(self.traffic.down)
+                    self.graph.set_paintable(texture(self.traffic.history, self.prefs['light'], self.downhill))
+                self.update_tray()
+            elif self.get_visible() and not self.proxy_pending:
+                self.proxy_pending = True
+                session = self.session
+                future = self.worker.submit(proxy_counts, self.active_prefs['port'])
+                future.add_done_callback(lambda f: GLib.idle_add(self.proxy_speed, session, f.result()))
+        if not self.busy and self.prefs.get('auto_subscriptions') and not self.cancel and not self.form.get_reveal_child():
+            now = time.time()
+            interval = self.prefs.get('subscription_hours', 24) * 3600
+            for index, sub in enumerate(self.subs):
+                url = sub.get('url')
+                if url and now - max(sub.get('updated', 0), self.subscription_attempts.get(url, 0)) >= interval:
+                    self.subscription_attempts[url] = now
+                    self.download(index=index)
+                    break
         return True
 
     def proxy_speed(self, session, counts):
@@ -1012,20 +1493,23 @@ class Window(Gtk.ApplicationWindow):
             self.traffic.down = self.traffic.proxy_rate(counts)
             self.show_speed(self.traffic.down)
 
-    def download(self, url=None):
+    def download(self, url=None, *, index=None):
         if url is not None:
             url = url.strip()
             if not url:
                 self.note.set_text(tr('Нужна HTTPS-ссылка на подписку.'))
                 return
-        previous = self.sub if url is None else None
+        index = self.index if index is None else index
+        previous = self.subs[index] if url is None and index < len(self.subs) else None
+        if url is None and previous is None:
+            return
         if url and any(s['url'] == url for s in self.subs):
             self.note.set_text(tr('Эта подписка уже добавлена.'))
             return
 
         def done(sub):
             if previous:
-                self.subs[self.index] = sub
+                self.subs[index] = sub
                 before = Counter(n['name'] for n in previous['nodes'])
                 after = Counter(n['name'] for n in sub['nodes'])
                 names = {n['name']: n['id'] for n in sub['nodes']}
@@ -1033,9 +1517,18 @@ class Window(Gtk.ApplicationWindow):
                          if before[n['name']] == after[n['name']] == 1}
                 self.prefs['stars'] = [remap.get(k, k) for k in self.prefs['stars']]
                 self.prefs['wifi'] = {k: remap.get(v, v) for k, v in self.prefs['wifi'].items()}
-                if self.session and self.active_index == self.index:
-                    self.active_node = self.selected(sub) or self.active_node
-                if not self.session and self.state['selected'] in remap:
+                if self.prefs.get('backup_node') in remap:
+                    self.prefs['backup_node'] = remap[self.prefs['backup_node']]
+                for rule in self.prefs['policy']['items']:
+                    for item in (rule, *rule.get('items', [])):
+                        if item.get('server') in remap:
+                            item['server'] = remap[item['server']]
+                if self.session and self.active_prefs.get('backup_node') in remap:
+                    self.active_prefs['backup_node'] = remap[self.active_prefs['backup_node']]
+                if self.session and self.active_index == index:
+                    ident = self.active_node['id']
+                    self.active_node = next((n for n in sub['nodes'] if n['id'] == remap.get(ident, ident)), self.active_node)
+                if self.state['selected'] in remap:
                     self.state['selected'] = remap[self.state['selected']]
             else:
                 self.subs.append(sub)
@@ -1044,7 +1537,10 @@ class Window(Gtk.ApplicationWindow):
             self.prefs['selected'] = self.state['selected']
             save(self.prefs, 'preferences.json')
             save(self.state)
-            self.summary.set_text(tr('Подписка обновлена · Серверов: {}', len(sub['nodes'])))
+            if previous and self.prefs.get('notify_updates'):
+                self.notify_connection(tr('Подписка обновлена · Серверов: {}', len(sub['nodes'])), 'notify_updates')
+            if self.sub is sub:
+                self.summary.set_text(tr('Подписка обновлена · Серверов: {}', len(sub['nodes'])))
         self.job(tr('Обновление подписки…') if previous else tr('Добавление подписки…'),
                  lambda: download(url or previous['url'], previous), done, subscription=True)
 
@@ -1097,6 +1593,9 @@ class Window(Gtk.ApplicationWindow):
         if self.session:
             self.session.stop()
         self.exiting = True
+        if self.sleep_signal:
+            for ident in self.sleep_signal[1:]:
+                self.sleep_signal[0].signal_unsubscribe(ident)
         if self.fill_job:
             GLib.source_remove(self.fill_job)
         self.tray.stop()

@@ -14,6 +14,15 @@ LINK = 'vless://00000000-0000-4000-8000-000000000001@example.org:443?security=tl
 
 
 class ClientTests(unittest.TestCase):
+    def test_subscription_title_and_custom_name(self):
+        title = 'base64:' + base64.b64encode('  Север  VPN  '.encode()).decode()
+        headers = {'profile-title': title}
+        self.assertEqual(profiles.subscription_name(headers, {}, 'example.org'), 'Север VPN')
+        self.assertEqual(profiles.subscription_name(headers, {'name': 'Моя сеть'}, 'example.org'), 'Моя сеть')
+        self.assertEqual(profiles.subscription_name(headers, {'name': 'example.org'}, 'example.org'), 'Север VPN')
+        self.assertEqual(profiles.subscription_name({'profile-title': 'https://example.org/private'}, {},
+                                                    'example.org'), 'example.org')
+
     def test_duplicates_on_import_and_load(self):
         nodes, skipped = profiles.parse(LINK + '\n' + LINK)
         self.assertEqual((len(nodes), skipped), (1, 1))
@@ -66,12 +75,17 @@ class ClientTests(unittest.TestCase):
         node = profiles.parse(LINK)[0][0]
         with socket.socket() as sock, patch.object(engine, 'probe', return_value=40), \
              patch.object(engine, 'acquire_tun') as acquire, patch.object(engine, 'measure', return_value=78), \
-             patch.object(engine.socket, 'create_connection'), patch.object(engine.subprocess, 'Popen') as launch:
+             patch.object(engine.tunnel, 'Router') as router, patch.object(engine.tunnel, 'uplink', return_value='lo'), \
+             patch.object(engine.tunnel, 'native_ipv6', return_value=False), \
+             patch.object(engine.tunnel, 'system_dns', return_value=[]), patch.object(engine.socket, 'create_connection'), \
+             patch.object(engine.subprocess, 'Popen') as launch:
+            router.return_value.proc.poll.return_value = None
             fd = session.tun_fd = sock.detach()
             launch.return_value.poll.return_value = None
             try:
                 self.assertEqual(session.switch(node, node, 'tun', {}), 78)
-                self.assertEqual(launch.call_args.kwargs['pass_fds'], (fd,))
+                self.assertEqual(router.call_args.args[0], fd)
+                self.assertNotIn('pass_fds', launch.call_args.kwargs)
                 acquire.assert_not_called()
             finally:
                 session.stop()

@@ -83,8 +83,7 @@ def decode(text):
     return base64.urlsafe_b64decode(''.join(text.split()) + '===').decode('utf-8-sig')
 
 
-def provider_icons(headers):
-    text = headers.get('profile-icon') or headers.get('profile-title', '')
+def header_text(text):
     try:
         if text.lower().startswith('base64:'):
             text = decode(text[7:])
@@ -92,6 +91,19 @@ def provider_icons(headers):
             text = text.encode('latin1').decode('utf-8')
     except ValueError:
         return ''
+    return ' '.join(text.split())
+
+
+def subscription_name(headers, previous, host):
+    name = previous.get('name')
+    if name and name != host:
+        return name
+    title = header_text(headers.get('profile-title', ''))
+    return title[:64] if title and '://' not in title else host
+
+
+def provider_icons(headers):
+    text = header_text(headers.get('profile-icon') or headers.get('profile-title', ''))
     # Only use inline symbols, never fetch a provider-supplied image URL.
     return ''.join(re.findall(r'[\U0001F000-\U0001FAFF\u2600-\u27bf][\ufe0f\u200d]*', text))[:12]
 
@@ -253,7 +265,7 @@ def fetch(url, previous=None, proxy=None):
                     nodes, skipped = parse(body.decode('utf-8-sig'))
                     meta = dict(v.strip().split('=', 1) for v in r.headers.get('subscription-userinfo', '').split(';') if '=' in v)
                     expiry = meta.get('expire', '').strip()
-                    return {'name': previous.get('name', u.hostname), 'url': url, 'agent': agent,
+                    return {'name': subscription_name(r.headers, previous, u.hostname), 'url': url, 'agent': agent,
                             'icons': provider_icons(r.headers),
                             'expires': int(expiry) if expiry.isdecimal() and len(expiry) <= 10 else None,
                             'device': device, 'nodes': nodes, 'skipped': skipped, 'updated': time.time()}

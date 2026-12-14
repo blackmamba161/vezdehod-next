@@ -1,0 +1,174 @@
+--- a/protocol/tun/inbound.go
++++ b/protocol/tun/inbound.go
+@@ -380,6 +380,11 @@
+ 			if HookBeforeCreatePlatformInterface != nil {
+ 				HookBeforeCreatePlatformInterface()
+ 			}
++			fd, parseErr := strconv.Atoi(os.Getenv("VZ_TUN_FD"))
++			if parseErr != nil || fd < 3 {
++				return E.New("missing inherited TUN descriptor")
++			}
++			tunOptions.FileDescriptor = fd
+ 			tunInterface, err = tun.New(tunOptions)
+ 		}
+ 		monitor.Finish()
+--- a/common/process/searcher_linux.go
++++ b/common/process/searcher_linux.go
+@@ -5,9 +5,13 @@
+ import (
+ 	"context"
+ 	"net/netip"
++	"strings"
++	"sync/atomic"
+ 
+ 	"github.com/sagernet/sing-box/log"
+ )
++
++var Lookups, Misses atomic.Uint64
+ 
+ var _ Searcher = (*linuxSearcher)(nil)
+ 
+@@ -20,16 +24,23 @@
+ }
+ 
+ func (s *linuxSearcher) FindProcessInfo(ctx context.Context, network string, source netip.AddrPort, destination netip.AddrPort) (*Info, error) {
++	Lookups.Add(1)
+ 	inode, uid, err := resolveSocketByNetlink(network, source, destination)
++	if (err != nil || inode == 0) && source.Addr().Is4() {
++		mapped := netip.AddrPortFrom(netip.AddrFrom16(source.Addr().As16()), source.Port())
++		inode, uid, err = resolveSocketByNetlink(network, mapped, destination)
++	}
+ 	if err != nil {
++		Misses.Add(1)
+ 		return nil, err
+ 	}
+ 	processPath, err := resolveProcessNameByProcSearch(inode, uid)
+ 	if err != nil {
++		Misses.Add(1)
+ 		s.logger.DebugContext(ctx, "find process path: ", err)
+ 	}
+ 	return &Info{
+ 		UserId:      int32(uid),
+-		ProcessPath: processPath,
++		ProcessPath: strings.TrimSuffix(processPath, " (deleted)"),
+ 	}, nil
+ }
+--- a/common/process/searcher_linux_shared.go
++++ b/common/process/searcher_linux_shared.go
+@@ -63,8 +63,8 @@
+ 	}
+ 	defer syscall.Close(socket)
+ 
+-	syscall.SetsockoptTimeval(socket, syscall.SOL_SOCKET, syscall.SO_SNDTIMEO, &syscall.Timeval{Usec: 100})
+-	syscall.SetsockoptTimeval(socket, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Usec: 100})
++	syscall.SetsockoptTimeval(socket, syscall.SOL_SOCKET, syscall.SO_SNDTIMEO, &syscall.Timeval{Usec: 20000})
++	syscall.SetsockoptTimeval(socket, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Usec: 20000})
+ 
+ 	err = syscall.Connect(socket, &syscall.SockaddrNetlink{
+ 		Family: syscall.AF_NETLINK,
+@@ -166,7 +166,7 @@
+ 
+ 		info, err := f.Info()
+ 		if err != nil {
+-			return "", err
++			continue
+ 		}
+ 		if info.Sys().(*syscall.Stat_t).Uid != uid {
+ 			continue
+--- a/route/route.go
++++ b/route/route.go
+@@ -6,6 +6,7 @@
+ 	"net"
+ 	"net/netip"
+ 	"strings"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+@@ -31,6 +32,9 @@
+ )
+ 
+ // Deprecated: use RouteConnectionEx instead.
++var Rejections, DirectCount, VPNCount atomic.Uint64
++var RuleHits [4096]atomic.Uint64
++
+ func (r *Router) RouteConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext) error {
+ 	done := make(chan interface{})
+ 	err := r.routeConnection(ctx, conn, metadata, N.OnceClose(func(it error) {
+@@ -112,6 +116,7 @@
+ 				return E.New("TCP is not supported by outbound: ", selectedOutbound.Tag())
+ 			}
+ 		case *R.RuleActionReject:
++			Rejections.Add(1)
+ 			buf.ReleaseMulti(buffers)
+ 			return action.Error(ctx)
+ 		case *R.RuleActionHijackDNS:
+@@ -133,6 +138,11 @@
+ 
+ 	for _, buffer := range buffers {
+ 		conn = bufio.NewCachedConn(conn, buffer)
++	}
++	if selectedOutbound.Tag() == "direct" {
++		DirectCount.Add(1)
++	} else {
++		VPNCount.Add(1)
+ 	}
+ 	for _, tracker := range r.trackers {
+ 		conn = tracker.RoutedConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
+@@ -227,6 +237,7 @@
+ 				return E.New("UDP is not supported by outbound: ", selectedOutbound.Tag())
+ 			}
+ 		case *R.RuleActionReject:
++			Rejections.Add(1)
+ 			N.ReleaseMultiPacketBuffer(packetBuffers)
+ 			return action.Error(ctx)
+ 		case *R.RuleActionHijackDNS:
+@@ -244,6 +255,11 @@
+ 	for _, buffer := range packetBuffers {
+ 		conn = bufio.NewCachedPacketConn(conn, buffer.Buffer, buffer.Destination)
+ 		N.PutPacketBuffer(buffer)
++	}
++	if selectedOutbound.Tag() == "direct" {
++		DirectCount.Add(1)
++	} else {
++		VPNCount.Add(1)
+ 	}
+ 	for _, tracker := range r.trackers {
+ 		conn = tracker.RoutedPacketConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
+@@ -482,6 +498,9 @@
+ 			(actionType == C.RuleActionTypeSniff && preMatch) {
+ 			selectedRule = currentRule
+ 			selectedRuleIndex = currentRuleIndex
++			if !preMatch && currentRuleIndex < len(RuleHits) {
++				RuleHits[currentRuleIndex].Add(1)
++			}
+ 			break match
+ 		}
+ 	}
+--- a/dns/router.go
++++ b/dns/router.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"net/netip"
+ 	"strings"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+@@ -27,6 +28,8 @@
+ 	mDNS "github.com/miekg/dns"
+ )
+ 
++var Rejections atomic.Uint64
++
+ var _ adapter.DNSRouter = (*Router)(nil)
+ 
+ type Router struct {
+@@ -256,6 +259,7 @@
+ 			if rule != nil {
+ 				switch action := rule.Action().(type) {
+ 				case *R.RuleActionReject:
++					Rejections.Add(1)
+ 					switch action.Method {
+ 					case C.RuleActionRejectMethodDefault:
+ 						return &mDNS.Msg{

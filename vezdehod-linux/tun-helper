@@ -11,6 +11,9 @@ import sys
 from pathlib import Path
 
 DEV = 'vhdnext0'
+IP = '/usr/sbin/ip'
+TABLE = '32190'
+PROTO = '219'
 DNS = [('1.1.1.1', '9.9.9.9'), ('1.1.1.1', '1.0.0.1'), ('9.9.9.9', '149.112.112.112'),
        ('8.8.8.8', '8.8.4.4'), ('94.140.14.14', '94.140.15.15')]
 
@@ -28,8 +31,57 @@ def native_ipv6():
                'linkdown' not in r.get('flags', []) for r in routes)
 
 
+def read_ip(*args):
+    return json.loads(subprocess.check_output([IP, '-j', *args], timeout=3, stdin=subprocess.DEVNULL,
+                                             env={'PATH': '/usr/sbin:/usr/bin'}, cwd='/'))
+
+
+def clear_guard(uid):
+    # Never flush a table or touch rules belonging to another desktop user.
+    for family in ('-4', '-6'):
+        if family == '-6' and not Path('/proc/sys/net/ipv6').is_dir():
+            continue
+        for rule in read_ip(family, 'rule', 'show'):
+            priority = rule.get('priority')
+            if (priority not in (1640, 1641, 1642) or str(rule.get('protocol')) != PROTO or
+                    rule.get('uid_start') != uid or rule.get('uid_end') != uid):
+                continue
+            run(IP, family, 'rule', 'del', 'priority', str(priority), 'uidrange', f'{uid}-{uid}',
+                'protocol', PROTO)
+
+
+def arm_guard(uid, ipv6):
+    families = ('-4', '-6') if ipv6 else ('-4',)
+    for family in families:
+        if any(str(r.get('table')) == TABLE for r in read_ip(family, 'route', 'show', 'table', 'all')):
+            raise RuntimeError('routing table already in use')
+    try:
+        for family in families:
+            def rule(priority, *args):
+                run(IP, family, 'rule', 'add', 'priority', str(priority), 'uidrange', f'{uid}-{uid}',
+                    *args, 'protocol', PROTO)
+
+            # Only sockets explicitly bound to an uplink (the provider transport)
+            # need the ordinary routing table. Unbound sockets must use TUN.
+            for dev in {r['dev'] for r in read_ip(family, 'route', 'show', 'default')
+                        if r.get('dev') not in (None, DEV, 'lo')}:
+                rule(1640, 'oif', dev, 'lookup', 'main')
+            run(IP, family, 'route', 'add', 'default', 'dev', DEV, 'table', TABLE, 'proto', PROTO)
+            rule(1641, 'lookup', TABLE)
+            rule(1642, 'prohibit')
+    except Exception:
+        clear_guard(uid)
+        raise
+
+
 def main():
-    if len(sys.argv) != 1 or os.getuid() != 0 or not os.environ.get('PKEXEC_UID'):
+    if os.getuid() != 0 or not os.environ.get('PKEXEC_UID'):
+        return 1
+    uid = int(os.environ['PKEXEC_UID'])
+    if sys.argv[1:] == ['--release'] and not Path('/sys/class/net/' + DEV).exists():
+        clear_guard(uid)
+        return 0
+    if len(sys.argv) != 1:
         return 1
     with socket.socket(fileno=0) as link, open('/dev/net/tun', 'r+b', buffering=0) as tun:
         if link.family != socket.AF_UNIX or link.type != socket.SOCK_STREAM or Path('/sys/class/net/Vezdehod').exists():
@@ -42,11 +94,12 @@ def main():
         if len(packet) != 4 or Path('/sys/class/net/Vezdehod').exists():
             return 1
         action, mtu, dns = struct.unpack('!cHB', packet)
-        if action != b'A' or not 1280 <= mtu <= 1500 or dns >= len(DNS):
+        if action not in (b'A', b'S', b'K') or not 1280 <= mtu <= 1500 or dns >= len(DNS):
             return 1
         ip = '/usr/sbin/ip'
         run(ip, 'addr', 'add', '198.19.24.1/30', 'dev', DEV)
-        ipv6 = native_ipv6()
+        # Cover an IPv6 uplink appearing after connection in strict mode.
+        ipv6 = native_ipv6() or (action in (b'S', b'K') and Path('/proc/sys/net/ipv6').is_dir())
         if ipv6:
             run(ip, '-6', 'addr', 'add', 'fd34:44:24::1/126', 'dev', DEV, 'nodad')
         run(ip, 'link', 'set', DEV, 'mtu', str(mtu), 'up')
@@ -57,6 +110,18 @@ def main():
             run(ip, 'route', 'add', prefix, 'dev', DEV, 'metric', '1')
         run('/usr/bin/resolvectl', 'dns', DEV, *DNS[dns])
         run('/usr/bin/resolvectl', 'domain', DEV, '~.')
+        if action == b'K':
+            arm_guard(uid, ipv6)
+            try:
+                link.sendall(b'R')
+            except OSError:
+                clear_guard(uid)
+                raise
+            link.settimeout(None)
+            if link.recv(1) == b'Q':
+                clear_guard(uid)
+                link.sendall(b'R')
+            return 0
         link.sendall(b'R')
     return 0
 
