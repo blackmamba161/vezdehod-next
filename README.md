@@ -5,7 +5,7 @@
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.14 · Current source** · **Linux amd64** · **Xray-core 26.11.9** · **GPLv3**
+  **0.3.15 · Current source** · **Linux amd64** · **Xray-core 26.11.9** · **GPLv3**
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
@@ -29,7 +29,7 @@
 
 ## Install
 
-**For the interface shown above (0.3.14)**, [build from source](#build-from-source) or download the **vezdehod-next-linux-amd64** artifact from a recent successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). GitHub requires sign-in for artifacts. Extract the archive before checking the checksum.
+**For the interface shown above (0.3.15)**, [build from source](#build-from-source) or download the **vezdehod-next-linux-amd64** artifact from a recent successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). GitHub requires sign-in for artifacts. Extract the archive before checking the checksum.
 
 Tested on **Ubuntu 26.04 amd64**, GNOME on Wayland. The package requires GTK 4.16 or later. For system VPN mode, use a local desktop session with NetworkManager, systemd-resolved and polkit.
 
@@ -46,7 +46,7 @@ This older release does not include mixed app rules or the ad filter. [See all p
      sudo apt install ./vezdehod-next_0.3.8_amd64.deb
    ```
 
-4. Launch **Vezdehod Next** from the app menu or run `vezdehod-next` **without sudo**. Add your subscription URL, choose a server and press the power button. On 0.3.14, use **Servers → Add subscription**.
+4. Launch **Vezdehod Next** from the app menu or run `vezdehod-next` **without sudo**. Add your subscription URL, choose a server and press the power button. On 0.3.15, use **Servers → Add subscription**.
 
 The app starts in English unless a language has already been saved. Use the language code next to the sun or moon to switch between English, Russian, Spanish, German and Simplified Chinese.
 
@@ -72,6 +72,10 @@ To send only selected sites through the VPN in Chrome, as in the screenshot:
 Chrome now sends `github.com` and `api.github.com` through the VPN, while unrelated sites use the direct route. A whole-app rule for Brave can send all of its traffic through the VPN instead. Use **Any app** for a domain or subnet rule that should apply across applications. If nothing matches inside an **Any app** group, the search continues below it.
 
 **Check route** previews the saved settings for a host and process, not a live connection. Process names are case-sensitive. Private DNS, cached addresses and hidden hostnames can prevent a match. See the [Russian guide](vezdehod-linux/README.md) for DNS and IP matching details.
+
+### Gemini and Google AI Studio in Chrome
+
+Choose **Rules → Presets → Gemini / Google AI Studio · Chrome**, select a route and click **Add**. The preset adds up to 11 conditions to Chrome only: Gemini, AI Studio and the developer site include subdomains; the other eight entries are exact hosts. Existing entries keep their routes. If Chrome already has a whole-app rule, enable it and choose **Mixed** first. Reconnect after applying the preset.
 
 ## Ads and trackers
 
@@ -117,7 +121,7 @@ sh build.sh
 The build writes the package in the repository root. Quit the previous client from the tray, then install from the repository root or the extracted CI artifact directory:
 
 ```sh
-sudo apt install ./vezdehod-next_0.3.14_amd64.deb
+sudo apt install ./vezdehod-next_0.3.15_amd64.deb
 ```
 
 The build verifies the bundled Xray binary and both routing databases against pinned SHA-256 values. It **does not** rebuild the core. For a separate core build, see [the rebuild script](vezdehod-linux/core/rebuild.sh), [Linux patch](vezdehod-linux/core/next-linux.patch) and [socket lookup tests](vezdehod-linux/core/next_lookup_linux_test.go). The reference toolchain is Go 1.27.5.

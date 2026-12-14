@@ -20,6 +20,9 @@ def tr(text, *args):
 
 
 MESSAGES = {
+    'Включи правило Chrome и выбери «Смешанный».': (
+        'Enable the Chrome rule and select Mixed.', 'Activa la regla de Chrome y selecciona Mixto.',
+        'Aktiviere die Chrome-Regel und wähle Gemischt.', '请启用 Chrome 规则并选择混合模式。'),
     'Реклама и трекеры': ('Ads and trackers', 'Anuncios y rastreadores', 'Werbung und Tracker', '广告与跟踪器'),
     'Рекламные сети': ('Ad networks', 'Redes publicitarias', 'Werbenetzwerke', '广告网络'),
     'Метрики и трекеры': ('Analytics and trackers', 'Analítica y rastreadores', 'Analysen und Tracker', '统计与跟踪器'),

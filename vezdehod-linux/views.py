@@ -318,21 +318,32 @@ class RulesView:
 
     def presets(self):
         row = box()
-        service = dropdown(routes.PRESETS)
+        service = dropdown([*routes.PRESETS, routes.GEMINI_PRESET])
         service.set_hexpand(True)
         target = dropdown(map(tr, routes.TARGETS.values()))
         def commit():
-            apps, domains = list(routes.PRESETS.values())[service.get_selected()]
-            result = []
-            known = {(r['kind'], r['value']) for row in self.items
-                     for r in (row['items'] if row['kind'] == 'any' else (row,))}
-            for kind, values in [('process', apps), ('suffix', domains)]:
-                for value in values.split():
-                    if (kind, value) not in known:
-                        result.append(routes.item(kind, value, list(routes.TARGETS)[target.get_selected()]))
-                        known.add((kind, value))
-            count = len(result)
-            self.items.extend(routes.group_destinations(result))
+            name = service.get_selected_item().get_string()
+            route = list(routes.TARGETS)[target.get_selected()]
+            if name == routes.GEMINI_PRESET:
+                try:
+                    chrome, count = routes.add_gemini(self.policy, route)
+                except ValueError as exc:
+                    self.window.note.set_text(str(exc))
+                    return
+                self.expanded.add(id(chrome['items']))
+                self.full.add(id(chrome['items']))
+            else:
+                apps, domains = routes.PRESETS[name]
+                result = []
+                known = {(r['kind'], r['value']) for row in self.items
+                         for r in (row['items'] if row['kind'] == 'any' else (row,))}
+                for kind, values in [('process', apps), ('suffix', domains)]:
+                    for value in values.split():
+                        if (kind, value) not in known:
+                            result.append(routes.item(kind, value, route))
+                            known.add((kind, value))
+                count = len(result)
+                self.items.extend(routes.group_destinations(result))
             self.save()
             self.window.note.set_text(tr('Добавлено: {}. Существующие правила сохранены.', count))
         for w in (service, target, button(tr('Добавить'), commit, style='blue'), self.cancel()):
@@ -776,5 +787,5 @@ def settings_page(window):
                         switch(start.exists(), autostart), 'vz-bolt-symbolic', tr('В трее без автоматического подключения')))
     option(desktop, 'speed', tr('Скорость в панели'), tr('Загрузка через TUN рядом со значком'),
            'vz-speed-symbolic', tr('Загрузка через TUN рядом со значком'))
-    content.append(label(tr('Вездеход Next') + ' 0.3.14   ·   Xray 26.11.9', 'versions', True))
+    content.append(label(tr('Вездеход Next') + ' 0.3.15   ·   Xray 26.11.9', 'versions', True))
     return page

@@ -22,6 +22,39 @@ class Reply(BaseHTTPRequestHandler):
 
 
 class Routes(unittest.TestCase):
+    def test_gemini_preset_is_chrome_only(self):
+        policy = dict(default='direct', items=[])
+        group, count = routes.add_gemini(policy, 'vpn')
+        self.assertEqual(count, 11)
+        self.assertEqual(policy['items'], [group])
+        self.assertEqual((group['kind'], group['value'], group['target']), ('process', 'chrome', 'mixed'))
+        self.assertEqual({r['value'] for r in group['items'] if r['kind'] == 'suffix'},
+                         {'gemini.google.com', 'aistudio.google.com', 'ai.google.dev'})
+        for host in ('gemini.google.com', 'api.aistudio.google.com', 'docs.ai.google.dev',
+                     'generativelanguage.googleapis.com', 'www.gstatic.com'):
+            self.assertEqual(routes.matched_target(group, host), 'vpn')
+            self.assertIsNone(routes.preview(policy['items'], host, 'firefox'))
+        for host in ('sub.www.gstatic.com', 'google.com', 'accounts.google.com', 'mail.google.com'):
+            self.assertEqual(routes.matched_target(group, host), 'direct')
+
+    def test_gemini_preset_keeps_existing_conditions(self):
+        group = routes.item('process', 'chrome', 'mixed')
+        group['default'] = 'block'
+        group['items'] = [routes.item('suffix', 'gemini.google.com', 'direct'),
+                          routes.item('domain', 'play.google.com', 'block', False)]
+        policy = dict(default='vpn', items=[group])
+        self.assertEqual(routes.add_gemini(policy, 'vpn')[1], 9)
+        original = json.dumps(policy)
+        self.assertEqual(routes.add_gemini(policy, 'direct')[1], 0)
+        self.assertEqual(json.dumps(policy), original)
+        self.assertEqual(group['default'], 'block')
+        self.assertEqual(routes.matched_target(group, 'gemini.google.com'), 'direct')
+        self.assertFalse(group['items'][1]['on'])
+        whole = routes.item('process', 'chrome', 'vpn')
+        with self.assertRaises(ValueError):
+            routes.add_gemini(dict(default='direct', items=[whole]), 'direct')
+        self.assertEqual(whole, routes.item('process', 'chrome', 'vpn'))
+
     def test_any_app_group_preserves_first_match(self):
         legacy = [routes.item('domain', 'first.test', 'block'),
                   routes.item('ip', '192.0.2.0/24', 'vpn', on=False),

@@ -19,6 +19,13 @@ FILTERS = {'ads': 'Рекламные сети', 'analytics': 'Метрики и
 # Only stock IPv4 link resolvers used by tun-helper, not LAN or arbitrary upstreams.
 LINK_RESOLVERS = ('1.1.1.1', '9.9.9.9', '1.0.0.1', '149.112.112.112',
                   '8.8.8.8', '8.8.4.4', '94.140.14.14', '94.140.15.15')
+GEMINI_PRESET = 'Gemini / Google AI Studio · Chrome'
+GEMINI_DOMAINS = {
+    'suffix': ('gemini.google.com', 'aistudio.google.com', 'ai.google.dev'),
+    'domain': ('gemini.gstatic.com', 'www.gstatic.com', 'fonts.gstatic.com', 'lh3.googleusercontent.com',
+               'ogads-pa.clients6.google.com', 'waa-pa.clients6.google.com', 'play.google.com',
+               'generativelanguage.googleapis.com'),
+}
 PRESETS = {
     'ChatGPT / Codex': ('codex', 'chatgpt.com openai.com oaistatic.com oaiusercontent.com oaistatsig.com'),
     'Claude': ('claude', 'claude.ai claude.com anthropic.com claudeusercontent.com'),
@@ -59,6 +66,23 @@ def item(kind, value, target, on=True):
     if target == 'mixed':
         rule.update(default='direct', items=[])
     return rule
+
+
+def add_gemini(policy, target):
+    items = policy['items']
+    chrome = next((r for r in items if r['kind'] == 'process' and Path(r['value']).name == 'chrome'), None)
+    if chrome is None:
+        chrome = item('process', 'chrome', 'mixed')
+        chrome['default'] = policy['default']
+        items.append(chrome)
+    elif chrome['target'] != 'mixed' or not chrome['on']:
+        raise ValueError(tr('Включи правило Chrome и выбери «Смешанный».'))
+    conditions = chrome['items']
+    known = {(r['kind'], r['value']) for r in conditions}
+    additions = [item(kind, host, target) for kind, hosts in GEMINI_DOMAINS.items() for host in hosts
+                 if (kind, host) not in known]
+    conditions.extend(additions)
+    return chrome, len(additions)
 
 
 def any_application(items=None, on=True):
