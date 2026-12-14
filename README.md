@@ -10,18 +10,18 @@
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
 
-**Screenshots:** [Servers](docs/screenshots/servers.png) · [Rules](docs/screenshots/rules.png) · [Settings](docs/screenshots/settings.png) · [Ads and trackers](docs/screenshots/protection.png)
+![Servers in Vezdehod Next: Helsinki selected, VPN exit flag, traffic graph and HTTPS latency](docs/screenshots/servers.png)
 
-![Servers: a connected Helsinki profile, favorites and HTTPS latency results in the dark Snowboard theme](docs/screenshots/servers.png)
+[Servers](docs/screenshots/servers.png) · [Rules](docs/screenshots/rules.png) · [Settings gallery](#settings) · [Troubleshooting](#check-a-live-route)
 
-*Screenshots show the actual GTK interface with fictional profiles, simulated traffic and sample latency values. They are not benchmarks.*
+*These are GTK 4 screenshots of 0.3.18~next5. Profiles, IP addresses, timings, traffic and journal entries are examples, not measurements of a public VPN service.*
 
 ## Choose how to connect
 
 | | System VPN · TUN | Local SOCKS5 |
 | --- | --- | --- |
 | Best for | Desktop-wide routing with per-app exceptions | A browser, terminal or other proxy-aware app |
-| Setup | Install the DEB and select **System VPN · TUN** | Point the app at `127.0.0.1:20808` and enable proxy DNS |
+| Setup | Install the DEB and select **VPN · TUN** | Point the app at `127.0.0.1:20808` and enable proxy DNS |
 | Network changes | Creates `vhdnext0`, configures routes and link DNS | Leaves system routes and DNS alone |
 | Speed display | Interface counters, including direct routes that enter TUN | Estimate from active local TCP connections; excludes UDP and may miss short transfers |
 
@@ -29,40 +29,49 @@
 
 ## Install
 
-The screenshots show the previous GTK interface. To try the current preview, [build from source](#build-from-source). A recent successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain) can provide an artifact for that revision; GitHub requires sign-in.
+Use **Ubuntu 26.04 amd64** with GTK 4.16 or later. System VPN mode also needs a local desktop session, NetworkManager, systemd-resolved, polkit and `/dev/net/tun`. Run the app as your regular user.
 
-Tested on **Ubuntu 26.04 amd64**, GNOME on Wayland. The package requires GTK 4.16 or later. For system VPN mode, use a local desktop session with NetworkManager, systemd-resolved and polkit.
-
-### Public release · 0.3.8
-
-This older release does not include mixed app rules or the ad filter. [See all published releases](https://github.com/blackmamba161/vezdehod-next/releases).
-
-1. Download the [DEB package](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb) and its [SHA-256 checksum](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb.sha256) into the same directory. No GitHub account is required.
-2. If upgrading, choose **Quit** in the tray first. Closing the window normally just hides it.
-3. Open a terminal in the download directory and run these commands from your regular desktop account:
+1. [Build the current source](#build-from-source), or download **vezdehod-next-linux-amd64** from a successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). Check the revision. GitHub requires sign-in for CI artifacts.
+2. If upgrading, choose **Quit** in the tray. Closing the window normally just hides it. Quitting disconnects the VPN; the installed update takes effect on the next launch.
+3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next5_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
 
    ```sh
-   sha256sum -c vezdehod-next_0.3.8_amd64.deb.sha256 && \
-     sudo apt install ./vezdehod-next_0.3.8_amd64.deb
+   sudo apt install './vezdehod-next_0.3.18~next5_amd64.deb'
    ```
 
-4. Launch **Vezdehod Next** from the app menu or run `vezdehod-next` **without sudo**. Add your subscription URL, choose a server and press the power button. On 0.3.17, use **Servers → Add subscription**.
+4. Open **Vezdehod Next** from the desktop menu or run `vezdehod-next`. Choose **Servers → Add subscription**, paste a trusted HTTPS link and select a server.
+5. In **Settings → Connection**, select **VPN · TUN** or **SOCKS5**, then **Apply**. Disconnect any conflicting TUN client first. Press the power button to connect.
 
-The app starts in English unless a language has already been saved. Use the language code next to the sun or moon to switch between English, Russian, Spanish, German and Simplified Chinese.
+[Published releases](https://github.com/blackmamba161/vezdehod-next/releases) are separate from CI builds. The older [0.3.8 release](https://github.com/blackmamba161/vezdehod-next/releases/tag/v0.3.8) does not include mixed app rules, filter controls or the current settings UI.
+
+## Settings
+
+Select a screenshot to open it at full size. Use the search field in Settings to jump to a control.
+
+| Tab | What to use it for |
+| --- | --- |
+| [Connection](docs/screenshots/settings.png) | Choose mode, routing, fallback, TUN stack, MTU, UDP, startup and wake behavior. **Reset** discards unsaved edits on this tab. **Apply** saves them. |
+| [DNS](docs/screenshots/dns.png) | Set VPN and direct resolver pairs, choose a protocol and test each active resolver. |
+| [Protection](docs/screenshots/security.png) | Configure leak protection, IPv6, health checks and recovery thresholds. |
+| [Servers](docs/screenshots/server-settings.png) | Assign a backup, remember a server for Wi-Fi and schedule subscription updates. |
+| [Filters](docs/screenshots/protection.png) | Search the domain library, add lists and manage exceptions. |
+| [Diagnostics](docs/screenshots/diagnostics.png) | Check routes and HTTPS, measure download speed and inspect the event log. |
+| [View & language](docs/screenshots/appearance.png) | Change the illustration, theme, language, tray, sidebar and notifications. |
+
+Reconnect after changing network settings or rules. Changing the theme or language does not interrupt the connection.
 
 ## Working with servers
 
 - **Name and share subscriptions.** Next reads the provider's `Profile-Title` when available. The pencil changes the local name without changing the URL. The copy button places the full subscription URL on your clipboard. Treat it as a secret.
-- **Exit IP and country flag.** When enabled in the sidebar, Next automatically queries `ipwho.is` through the VPN profile on connect and server change, falling back to `api64.ipify.org` for IP only. The optional connection journal keeps the last 128 routing decisions in memory, separate from the shareable diagnostic report.
-
+- **Exit IP and country flag.** When enabled in the sidebar, Next automatically queries `ipwho.is` through the VPN profile on connect and server change, falling back to `api64.ipify.org` for IP only. This identifies the exit used for that request, not the route of every website.
 - **Test before switching.** Click a latency cell for one server or **Test ping** for the subscription. The number is an HTTPS request time, not an ICMP round trip. Results expire after 15 minutes; hover over a dash to see the last measurement.
 - **Browse while connected.** Opening another subscription does not change the active server. You can refresh or remove an inactive subscription without disconnecting. The active subscription cannot be removed.
 - **Switch with a fallback.** Selecting another server runs a preliminary check. If it fails, the current session stays up. If the new core fails to start after the switch, the client tries to restore the previous server. Existing TCP connections can still break.
-- **Keep favorites handy.** Star servers, switch from the tray, or remember a server for the current Wi-Fi network. The Wi-Fi preference selects a server at startup; it does not connect automatically.
+- **Keep favorites handy.** Star servers, switch from the tray, or remember a server for the current Wi-Fi network. **Remember** associates the selected server with the active NetworkManager Wi-Fi profile. **Forget** removes the association. Selection happens at startup; connecting on startup is a separate setting.
 
 ## Routing
 
-![Rules: Chrome uses a mixed route with five site conditions, while Brave and Telegram use the VPN](docs/screenshots/rules.png)
+![Rules: Chrome uses a mixed route with three site conditions, while Brave and Telegram use the VPN](docs/screenshots/rules.png)
 
 Turn on **Use rules** and choose a **Fallback route**. Rules run from top to bottom. The first enabled match wins. Drag a row by its number to change the order.
 
@@ -76,7 +85,9 @@ Chrome now sends `github.com` and `api.github.com` through the VPN, while unrela
 
 **Check route** previews the saved settings for a host and process, not a live connection. Process names are case-sensitive. Private DNS, cached addresses and hidden hostnames can prevent a match. See the [Russian guide](vezdehod-linux/README.md) for DNS and IP matching details.
 
-The **Running apps…** picker shows icons for recognized processes, including Firefox, Thunderbird, VS Code and Discord. Start the app before opening the rule editor. Choosing a process fills in its executable name; click **Save** to create the rule. Icons never change the process name used for routing.
+Use **From running and installed apps…** to select a process, or enter its executable name or absolute path. Separate aliases with semicolons. Searching for a domain in Rules expands its parent and shows matching conditions.
+
+A **Via VPN** rule can select a dedicated server in TUN mode. Up to four separate rule servers can run in one session. If the assigned profile is missing or its transport stops, matching traffic is not silently retried through the default server or direct route. Standalone SOCKS5 does not support dedicated rule servers.
 
 ### Gemini and Google AI Studio in Chrome
 
@@ -84,21 +95,17 @@ Choose **Rules → Presets → Gemini / Google AI Studio · Chrome**, select a r
 
 ## Ads and trackers
 
-![Settings: the expanded local filter library in the light Downhill MTB theme, with a search for DoubleClick](docs/screenshots/protection.png)
+In **Settings → Filters**, switch on **Ads and trackers**, then reconnect TUN. Recognized domains are checked before user rules, including direct routes inside TUN. This does not filter standalone SOCKS5, traffic outside the tunnel, or ads embedded in the same stream as a video.
 
-In **Settings → Ads and trackers**, turn on protection and reconnect the system VPN. The filter is off by default. Once enabled, it checks recognized destination names **before** routing rules, even for direct routes inside TUN. It does not filter standalone SOCKS5 or traffic outside TUN.
-
-- **Configure** lets you toggle ad networks, analytics and trackers, video ads, and optional telemetry. The bundled library contains 949 entries. The counter shows enabled entries, not blocked requests.
-- **Exclude** turns off a matching library entry without forcing traffic onto a direct route. Find it under **Exceptions** and choose **Restore** to undo the change. Reconnect after editing.
-- Filtering works on domains, not page contents. It does not decrypt HTTPS or reliably remove ads served from the same host as a video.
+- Search the library and choose **Exclude** to disable a matching entry without forcing a direct route. To reverse it, open **Exceptions → Restore**.
+- Import a local UTF-8 hosts file or domain list, or add an HTTPS source. Re-import a file with the same name or refresh the remote source to update it. Limits: eight lists, 1 MiB and 5,000 domains per list. The malicious-domain category uses sources you mark as threat lists, not a built-in threat feed.
+- The optional blocked-domain log holds up to 64 entries in memory. Turning it off clears them. It is separate from the connection journal.
 
 ## Appearance and desktop integration
 
-![Settings: Snowboard and Downhill MTB previews, connection options, desktop controls and network settings](docs/screenshots/settings.png)
+![View and language: light Downhill MTB theme, desktop integration, sidebar and notifications](docs/screenshots/appearance.png)
 
-Choose **Snowboard** or **Downhill MTB** under **Settings → Appearance**. Both have light and dark variants. The snowboard carries the download readout; the bike hub doubles as a speed gauge. Changing the theme or language does not restart Xray.
-
-The tray provides connection controls, subscriptions, favorites and an optional TUN speed readout. Tray availability depends on the desktop's AppIndicator support.
+The language picker switches the window and tray between English, Russian, Spanish, German and Simplified Chinese. English is the default. Snowboard and Downhill MTB each have light and dark variants. The tray requires AppIndicator support from the desktop.
 
 ## TUN protection and diagnostics
 
@@ -109,6 +116,21 @@ Network options are split across **Connection**, **DNS** and **Protection**. Rec
 - **Connection checks** verify OS routes, link DNS, live resolver responses and a private transport HTTPS probe. The default interval is 30 seconds and the default failure threshold is three. Recovery first retries the active server, then the configured backup. Exits of either core are watched separately. Manual checks also report a system DNS lookup.
 
 The desktop process keeps the TUN descriptor open during core recovery and retries with a delay of 5–60 seconds. Existing connections can break. Disconnect manually to release TUN.
+
+### Split DNS
+
+New installations use Google with Cloudflare as backup over DoH. Older DNS selections stay in manual mode. Direct and VPN resolvers use separate caches. A numeric bootstrap resolver looks up a custom resolver hostname on its own route, not the VPN provider hostname. Next does not use FakeIP. With IPv6 set to Auto and no native IPv6 route, intercepted DNS omits AAAA records and IPv6 hints in HTTPS answers.
+
+### Check a live route
+
+![Diagnostics: example VPN exit, network checks and route events for Chrome and Firefox](docs/screenshots/diagnostics.png)
+
+1. Connect in TUN mode. Open **Settings → Diagnostics → Event log** and enable **Log app routes**. Recording is off by default.
+2. Open a new connection to the site, then search the log for the domain or process. A row shows the time, application, available hostname, TCP or UDP, selected route and rule number when available. It records a decision, not an HTTP response or proof of a successful connection.
+3. Compare it with **Rules → Check route**. A browser can reuse an existing connection, use its own encrypted DNS or hide a hostname. Next can use a matching DNS address and advertised ECH public name as a hint for VPN or block decisions, but cannot always identify a site on a shared address. A VPN flag in the sidebar alone does not establish a specific site's route.
+4. **Clear** removes current entries. Turning off route logging erases the connection history. The last 128 routing decisions stay in memory only and are excluded from **Copy report without IPs or links**. Avoid sharing screenshots of live logs.
+
+**Check IP** refreshes the exit address. **Measure download** fetches 4 MiB from Cloudflare through the active profile only when requested.
 
 ## Network and privacy boundaries
 
@@ -133,13 +155,11 @@ dbus-run-session -- xvfb-run -a /usr/bin/python3 -B -m unittest -v
 sh build.sh
 ```
 
-The build writes the package in the repository root. Quit the previous client from the tray, then install from the repository root or the extracted CI artifact directory:
+The DEB is written to the repository root. Follow [Install](#install) from step 2.
 
-```sh
-sudo apt install './vezdehod-next_0.3.18~next5_amd64.deb'
-```
+The build verifies both binaries, the sing-box source archive and routing data against pinned SHA-256 values. It does not rebuild the cores. See the [Xray build script](vezdehod-linux/core/rebuild.sh) and the [sing-box build script](vezdehod-linux/core/nextbox/build.sh). The reference toolchain is Go 1.27.5.
 
-The build verifies both binaries, the sing-box source archive and routing data against pinned SHA-256 values. It does not rebuild the cores. See the [Xray build script](vezdehod-linux/core/rebuild.sh) and the [sing-box build script](vezdehod-linux/core/nextbox/build.sh). The reference toolchain is Go 1.27.5. [The opt-in network namespace test](vezdehod-linux/test_tun_namespace.py) uses a synthetic provider and does not change host routes or talk to the host DNS daemon.
+For the [optional network integration test](vezdehod-linux/test_tun_namespace.py), run `/usr/bin/python3 -B test_tun_namespace.py` from `vezdehod-linux/` with user and network namespaces enabled, `/dev/net/tun`, iproute2, util-linux and Perl. It uses a synthetic provider to exercise mixed routing, DNS failover, recovery and journal privacy without reconfiguring the host network.
 
 ### Continuous integration
 
@@ -151,10 +171,11 @@ The build verifies both binaries, the sing-box source archive and routing data a
 | --- | --- |
 | Desktop UI, settings and translations | [app.py](vezdehod-linux/app.py) · [views.py](vezdehod-linux/views.py) · [i18n.py](vezdehod-linux/i18n.py) |
 | Profiles, routing and Xray lifecycle | [profiles.py](vezdehod-linux/profiles.py) · [routes.py](vezdehod-linux/routes.py) · [engine.py](vezdehod-linux/engine.py) |
+| TUN, DNS and process routing | [tunnel.py](vezdehod-linux/tunnel.py) · [sing-box sources and patches](vezdehod-linux/core/nextbox/) |
 | Offline ad and tracker library | [filters.txt](vezdehod-linux/assets/filters.txt) |
 | Tray, charts and visual themes | [tray.py](vezdehod-linux/tray.py) · [chart.py](vezdehod-linux/chart.py) · [style.css](vezdehod-linux/style.css) |
 | Linux integration and packaging | [tun-helper](vezdehod-linux/tun-helper) · [packaging](vezdehod-linux/packaging) · [build.sh](vezdehod-linux/build.sh) |
 
 ## Licensing
 
-[Vezdehod Next: GPLv3](vezdehod-linux/LICENSE) · [Xray-core: MPL 2.0](vezdehod-linux/Xray-core.txt) · [Flag artwork: MIT](vezdehod-linux/Flags-MIT.txt)
+[Vezdehod Next: GPLv3](vezdehod-linux/LICENSE) · [Xray-core: MPL 2.0](vezdehod-linux/Xray-core.txt) · [sing-box: GPLv3 or later](vezdehod-linux/core/nextbox/LICENSE) · [Flag artwork: MIT](vezdehod-linux/Flags-MIT.txt)
