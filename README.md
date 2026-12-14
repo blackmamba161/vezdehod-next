@@ -1,7 +1,7 @@
 <div align="center">
   <img src="vezdehod-linux/vezdehod-next.svg" width="84" alt="Vezdehod Next logo">
   <h1>Vezdehod Next</h1>
-  <p>A native GTK 4 client for sing-box and Xray on Linux.<br>Choose a route for each app or website in TUN mode,<br>or run a local SOCKS5 proxy without changing system routes.</p>
+  <p>Choose which Linux apps and sites use the VPN and which connect directly.<br>See the route, speed and destination of each recorded connection in the live journal.<br>Native GTK 4 interface · System TUN or local SOCKS5 · Bring your own subscription.</p>
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
@@ -12,9 +12,9 @@
 
 ![Servers in Vezdehod Next: Helsinki selected, VPN exit flag, traffic graph and HTTPS latency](docs/screenshots/servers.png)
 
-[Servers](docs/screenshots/servers.png) · [Rules](docs/screenshots/rules.png) · [Settings gallery](#settings) · [Troubleshooting](#check-a-live-route)
+[Check a site’s route](#check-a-live-route) · [Find Codex traffic](#codex-in-vs-code) · [Block a process](#temporary-process-blocks) · [Settings gallery](#settings)
 
-*Journal screenshots show GTK 4 in next8; other screens show next5. Profiles, IP addresses, timings, traffic and journal entries are examples, not measurements of a public VPN service.*
+*All screenshots show the Linux GTK 4 client, version 0.3.18~next8. Profiles, addresses, timings and traffic are examples. No provider account is included.*
 
 ## Choose how to connect
 
@@ -23,6 +23,7 @@
 | Best for | Desktop-wide routing with per-app exceptions | A browser, terminal or other proxy-aware app |
 | Setup | Install the DEB and select **VPN · TUN** | Point the app at `127.0.0.1:20808` and enable proxy DNS |
 | Network changes | Creates `vhdnext0`, configures routes and link DNS | Leaves system routes and DNS alone |
+| Traffic journal | Per-process TCP/UDP usage, optional destinations and temporary blocks | Client events only; no per-process breakdown |
 | Speed display | Interface counters, including direct routes that enter TUN | Estimate from active local TCP connections; excludes UDP and may miss short transfers |
 
 **Vezdehod Next is a client, not a VPN service.** Bring a trusted HTTPS subscription containing Xray JSON profiles or VLESS/Trojan links, either plain text or Base64. Clash YAML is not supported.
@@ -55,7 +56,7 @@ Select a screenshot to open it at full size. Use the search field in Settings to
 | [Protection](docs/screenshots/security.png) | Configure leak protection, IPv6, health checks and recovery thresholds. |
 | [Servers](docs/screenshots/server-settings.png) | Assign a backup, remember a server for Wi-Fi and schedule subscription updates. |
 | [Filters](docs/screenshots/protection.png) | Search the domain library, add lists and manage exceptions. |
-| [Diagnostics](docs/screenshots/diagnostics.png) | Check routes and HTTPS, measure download speed and open the Journal. |
+| [Diagnostics](docs/screenshots/diagnostics.png) | Check routes and HTTPS, measure download speed and choose how long to keep journal entries. |
 | [View & language](docs/screenshots/appearance.png) | Change the illustration, theme, language, tray, sidebar and notifications. |
 
 Reconnect after changing network settings or rules. Changing the theme or language does not interrupt the connection.
@@ -121,20 +122,47 @@ The desktop process keeps the TUN descriptor open during core recovery and retri
 
 New installations use Google with Cloudflare as backup over DoH. Older DNS selections stay in manual mode. Direct and VPN resolvers use separate caches. A numeric bootstrap resolver looks up a custom resolver hostname on its own route, not the VPN provider hostname. Next does not use FakeIP. With IPv6 set to Auto and no native IPv6 route, intercepted DNS omits AAAA records and IPv6 hints in HTTPS answers.
 
-### Check a live route
+## Check a live route
 
-![Journal with VPN and direct traffic in the same Chrome process](docs/screenshots/journal.png)
+In **Journal → Live**, look up an app or PID. **Stable order** keeps rows in place and appends new processes. Use **Active** to hide idle processes or sort by speed, volume or number of open connections. You can compare VPN and direct traffic without recording any addresses.
 
-1. Connect in TUN mode. Open **Journal → Live** to see which processes are transferring data. **Stable order** keeps existing rows in place and appends new processes. Finished transfers remain visible unless **Active** is checked. For a live ranking, sort by speed, download, upload, volume or open connections. Filter by process or PID, route and TCP/UDP. Expand a row to compare both routes for the same process. No destination logging is needed.
-2. For a specific site, enable **Log destinations** (off by default), then open a **new connection**. Expand a process on **Live** to see the available domain, IP and port, time, protocol, state, route, speeds and volumes. Select an address to copy it. Use **Process connections** for the full searchable list. Old connections cannot be recovered retroactively. The route and rule number, when known, describe a routing decision, not a successful HTTP response.
-3. Compare it with **Rules → Check route**. A browser can reuse an existing connection, use its own encrypted DNS or hide a hostname. Next can use a matching DNS address and advertised ECH public name as a hint for VPN or block decisions, but cannot always identify a site on a shared address. A VPN flag in the sidebar alone does not establish a specific site's route.
-4. **Events** shows client status and recovery checks. **Pause** freezes the view, not traffic or logging. **Clear journal** removes events and connection history, not byte totals. **Settings → Diagnostics → Journal retention** lets you expire entries after 5, 15, 30 or 60 minutes from their creation, even when paused. The default is until exit. Turning off destination logging erases the history. Only the last 128 decisions are held in memory; destinations are excluded from **Copy report without IPs or links**.
+![Chrome using VPN and direct routes at the same time, with two destinations and a separate ChatGPT / Codex row](docs/screenshots/journal.png)
 
-**Block process** closes existing and denies new TCP/UDP flows attributed to that process instance inside TUN. It does not kill the program. All services sharing its PID are affected, including editor extensions. To undo, select the blocked filter on **Live**, expand the row and click **Unblock**. Clearing history does not remove a block. A new process instance or TUN router starts unblocked. Unidentified flows, traffic outside TUN and system DNS on behalf of applications are not covered. Use **Rules** for persistent policy.
+**Read the example:** Chrome sends `media.example` through the VPN and connects to `cdn.example` directly. The sidebar’s **Exit IP** belongs to the VPN check. It does not describe every connection on the machine.
 
-**Codex and VS Code.** A process rule for `codex` does not match requests made by the editor itself. For the latter, use **Rules → Presets → ChatGPT / Codex · VS Code → VPN** and reconnect. This adds `chatgpt.com` and `openai.com` (including subdomains) to a mixed VS Code rule, preserving existing conditions. The first matching rule still wins. The Journal labels traffic handled by these rules **ChatGPT / Codex**, with VS Code and its PID underneath. This identifies the service rule, not a particular extension or conversation. The service label is available without destination logging. If the hostname is hidden and no protected rule matches, the editor's fallback applies.
+1. Turn on **Log destinations** (off by default), then open a **new connection**. Existing connections are not added retroactively.
+2. Expand a process to see the available hostname, IP and port, TCP/UDP, time, state, selected route, rule number when available, speeds and byte totals. Select an address to copy it. Use **Process connections** to search the recorded history.
+3. Compare the result with **Rules → Check route**. Rules preview saved policy; the journal reports what the router selected. Neither proves the website responded successfully.
 
-[See example connections](docs/screenshots/connections.png). Speeds and totals measure TCP/UDP payload handled by the TUN router, not all device traffic. They exclude intercepted DNS, rejected data and protocol overhead, so they can differ from sidebar counters. Totals reset when the router restarts. Process discovery can fail; unidentified traffic is grouped separately. Per-process monitoring is unavailable in SOCKS5 mode.
+A browser may reuse a connection, hide a hostname or use its own DNS. A matching DNS address and ECH public name can help identify a protected route, but a shared IP alone cannot identify a site. Next does not decrypt HTTPS or display URL paths.
+
+| [Connections](docs/screenshots/connections.png) | [Events](docs/screenshots/events.png) |
+| --- | --- |
+| [![Destination IP, port, process and matching rule](docs/screenshots/connections.png)](docs/screenshots/connections.png) | [![Connection checks and recovery events](docs/screenshots/events.png)](docs/screenshots/events.png) |
+| Search by domain, IP, PID or process. Filter by route or protocol. | Review connection changes, health checks and DNS fallback. |
+
+### Codex in VS Code
+
+A rule for the `codex` executable does not cover traffic opened by the editor. Choose **Rules → Presets → ChatGPT / Codex · VS Code → Via VPN**, add the preset and reconnect. It adds `chatgpt.com` and `openai.com` with their subdomains to a mixed VS Code rule, preserving existing conditions. The first matching rule wins. Unmatched sites use the editor’s fallback route.
+
+Look for **ChatGPT / Codex** with **VS Code** and a PID underneath. This identifies the service rule, not a particular extension or conversation. Its counters are separate from other traffic under the same PID. A standalone Codex process appears as **Codex**.
+
+### Temporary process blocks
+
+In **Journal → Live**, expand a process and choose **Block process**. Confirm to close its existing TUN connections and deny new TCP/UDP flows. To restore access, choose **All routes → Blocks**, expand the row and click **Unblock**. No VPN restart is needed.
+
+> [!WARNING]
+> A block affects **every service sharing that PID**, including other editor extensions. It does not quit the app or block a different process with the same name. The block ends when that process or the TUN router restarts. It does not cover unidentified traffic, traffic outside TUN or DNS sent by a system service. Use **Rules** for persistent policy.
+
+| [Unblock a process](docs/screenshots/blocked.png) | [Journal retention](docs/screenshots/diagnostics.png) |
+| --- | --- |
+| [![Temporary Firefox block with Unblock action](docs/screenshots/blocked.png)](docs/screenshots/blocked.png) | [![Diagnostics with a 15-minute retention period](docs/screenshots/diagnostics.png)](docs/screenshots/diagnostics.png) |
+
+### Journal privacy and counters
+
+- **Pause** freezes the display, not recording or traffic. **Clear journal** removes addresses and events without clearing totals or unblocking processes. Turning off destination logging removes the connection history.
+- **Settings → Diagnostics → Journal retention**: choose 5, 15, 30 or 60 minutes from entry creation, or **Until exit** (default). Expiration continues when paused or on another tab. The last 128 decisions and 128 events are held in memory only. Recorded addresses are excluded from the copied diagnostic report.
+- Rates and totals measure TCP/UDP payload handled by the TUN router. They exclude intercepted DNS, rejected data and protocol overhead. They can differ from sidebar interface counters. Totals reset when the router restarts. Unidentified flows appear separately.
 
 **Check IP** refreshes the exit address. **Measure download** fetches 4 MiB from Cloudflare through the active profile only when requested.
 
@@ -165,7 +193,7 @@ The DEB is written to the repository root. Follow [Install](#install) from step 
 
 The build verifies both binaries, the sing-box source archive and routing data against pinned SHA-256 values. It does not rebuild the cores. See the [Xray build script](vezdehod-linux/core/rebuild.sh) and the [sing-box build script](vezdehod-linux/core/nextbox/build.sh). The reference toolchain is Go 1.27.5.
 
-For the [optional network integration test](vezdehod-linux/test_tun_namespace.py), run `/usr/bin/python3 -B test_tun_namespace.py` from `vezdehod-linux/` with user and network namespaces enabled, `/dev/net/tun`, iproute2, util-linux and Perl. It uses a synthetic provider to exercise mixed routing, DNS failover, recovery and journal privacy without reconfiguring the host network.
+For the [optional network integration test](vezdehod-linux/test_tun_namespace.py), run `/usr/bin/python3 -B test_tun_namespace.py` from `vezdehod-linux/` with user and network namespaces enabled, `/dev/net/tun`, iproute2, util-linux and Perl. It uses a synthetic provider to exercise mixed routing, PID-specific TCP/UDP blocking and unblocking, journal expiration, DNS failover and recovery without reconfiguring the host network.
 
 ### Continuous integration
 
@@ -176,6 +204,7 @@ For the [optional network integration test](vezdehod-linux/test_tun_namespace.py
 | Area | Files |
 | --- | --- |
 | Desktop UI, settings and translations | [app.py](vezdehod-linux/app.py) · [views.py](vezdehod-linux/views.py) · [i18n.py](vezdehod-linux/i18n.py) |
+| Journal, traffic accounting and process blocks | [journal.py](vezdehod-linux/journal.py) · [traffic.go](vezdehod-linux/core/nextbox/nextlog/traffic.go) · [test_journal.py](vezdehod-linux/test_journal.py) |
 | Profiles, routing and Xray lifecycle | [profiles.py](vezdehod-linux/profiles.py) · [routes.py](vezdehod-linux/routes.py) · [engine.py](vezdehod-linux/engine.py) |
 | TUN, DNS and process routing | [tunnel.py](vezdehod-linux/tunnel.py) · [sing-box sources and patches](vezdehod-linux/core/nextbox/) |
 | Offline ad and tracker library | [filters.txt](vezdehod-linux/assets/filters.txt) |
