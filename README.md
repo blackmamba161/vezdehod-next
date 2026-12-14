@@ -1,18 +1,20 @@
 <div align="center">
   <img src="vezdehod-linux/vezdehod-next.svg" width="84" alt="Vezdehod Next logo">
   <h1>Vezdehod Next</h1>
-  <p>A native Linux desktop client for Xray. Route the whole system through a tunnel<br>or give individual apps a local SOCKS5 proxy.</p>
+  <p>A native GTK 4 client for Xray on Linux.<br>Choose a route for each app or website, filter ads and trackers in TUN mode,<br>or run a local SOCKS5 proxy without changing system routes.</p>
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
   **GTK 4** · **Linux amd64** · **Xray-core 26.11.9** · **GPLv3**
 
-  **[Download v0.3.8 · Linux amd64 (.deb)](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb)** · [All releases](https://github.com/blackmamba161/vezdehod-next/releases)
+  **[Download release v0.3.8 · Linux amd64 (.deb)](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.8/vezdehod-next_0.3.8_amd64.deb)** · [All releases](https://github.com/blackmamba161/vezdehod-next/releases)
 
-  [Install](#install) · [Routing](#routing) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
+  [Install](#install) · [Routing](#routing) · [Ads and trackers](#ads-and-trackers) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
 
-![Servers in the dark Snowboard theme, with download speed on the board, favorites and latency measurements](docs/screenshots/servers.png)
+**Source version: 0.3.14.** The screenshots below show the current source build. The published v0.3.8 installer predates mixed app rules and ad filtering. [Build from source](#build-from-source) for these features.
+
+![Servers: a connected Helsinki profile, favorites and HTTPS latency results in the dark Snowboard theme](docs/screenshots/servers.png)
 
 *Screenshots show the actual GTK interface with fictional profiles, simulated traffic and sample latency values. They are not benchmarks.*
 
@@ -40,7 +42,7 @@ Tested on **Ubuntu 26.04 amd64**, GNOME on Wayland. The package requires GTK 4.1
      sudo apt install ./vezdehod-next_0.3.8_amd64.deb
    ```
 
-4. Launch **Vezdehod Next** from the app menu or run `vezdehod-next` **without sudo**. Click **＋**, paste your subscription URL, choose a server and press the power button.
+4. Launch **Vezdehod Next** from the app menu or run `vezdehod-next` **without sudo**. Add your subscription URL, choose a server and press the power button. On 0.3.14, use **Servers → Add subscription**.
 
 The app starts in English unless a language has already been saved. Use the language code next to the sun or moon to switch between English, Russian, Spanish, German and Simplified Chinese.
 
@@ -53,29 +55,33 @@ The app starts in English unless a language has already been saved. Use the lang
 
 ## Routing
 
-![Rules in the light Snowboard theme, showing application, domain and subnet conditions](docs/screenshots/rules.png)
+![Rules: Chrome uses a mixed route with five site conditions, while Brave and Telegram use the VPN](docs/screenshots/rules.png)
 
-Enable **Use rules**, choose the default route, then arrange rules in priority order. **The first enabled match wins.** For example:
+Turn on **Use rules** and choose a **Fallback route**. Rules run from top to bottom. The first enabled match wins. Drag a row by its number to change the order.
 
-| Priority | Condition | Route |
-| --- | --- | --- |
-| 1 | Process `firefox` | Via VPN |
-| 2 | Domain `example.org` and its subdomains | Direct |
-| 3 | Everything else | Block |
+To send only selected sites through the VPN in Chrome, as in the screenshot:
 
-With these rules, Firefox traffic to `example.org` goes through the VPN when the process is identified. Other apps reach that domain directly. If neither condition matches, the connection is blocked.
+1. Open **Rules → Add rule**. Choose **Application**, enter `chrome`, select **Mixed** and save.
+2. Expand Chrome and select **＋ Condition**. Choose **Domain and subdomains**, enter `github.com` and select **Via VPN**.
+3. Set **Other app traffic** to **Direct**. Reconnect to apply the change.
 
-Use **Check route** to preview a rule against a host or process. This evaluates the list, not a live connection. Process names are case-sensitive. If the client cannot determine the process or hostname, the corresponding rule may not match. Network changes apply on the next full connection. With rules off, the subscription controls routing.
+Chrome now sends `github.com` and `api.github.com` through the VPN, while unrelated sites use the direct route. A whole-app rule for Brave can send all of its traffic through the VPN instead. Use **Any app** for a domain or subnet rule that should apply across applications. If nothing matches inside an **Any app** group, the search continues below it.
 
-### Unified rule list (0.3.12)
+**Check route** previews the saved settings for a host and process, not a live connection. Process names are case-sensitive. Private DNS, cached addresses and hidden hostnames can prevent a match. See the [Russian guide](vezdehod-linux/README.md) for DNS and IP matching details.
 
-In **Rules → ＋ Rule**, choose **Application** or **Any app**. Choose **Mixed** to give an application different routes for different destinations. Expand a row to add exact domains, domains with subdomains, or IP networks. The count stays visible when the row is collapsed. Each group is evaluated at its position in the main list. If no condition matches, use the application's fallback route or, for **Any app**, continue down the list. Existing global destination rules keep their priority. No browser extension is needed.
+## Ads and trackers
 
-With a direct default route in TUN and compatible DNS, Next can derive selected names from standard DNS queries. IP/network rules keep original addresses, so their presence disables synthetic DNS mapping. Private DNS, cached addresses and hidden hostnames can still prevent a name match. See the [Russian guide](vezdehod-linux/README.md) for limitations.
+![Settings: the expanded local filter library in the light Downhill MTB theme, with a search for DoubleClick](docs/screenshots/protection.png)
+
+In **Settings → Ads and trackers**, turn on protection and reconnect the system VPN. The filter is off by default. Once enabled, it checks recognized destination names **before** routing rules, even for direct routes inside TUN. It does not filter standalone SOCKS5 or traffic outside TUN.
+
+- **Configure** lets you toggle ad networks, analytics and trackers, video ads, and optional telemetry. The bundled library contains 949 entries. The counter shows enabled entries, not blocked requests.
+- **Exclude** turns off a matching library entry without forcing traffic onto a direct route. Find it under **Exceptions** and choose **Restore** to undo the change. Reconnect after editing.
+- Filtering works on domains, not page contents. It does not decrypt HTTPS or reliably remove ads served from the same host as a video.
 
 ## Appearance and desktop integration
 
-![Settings in the dark Snowboard theme, with appearance, connection and desktop controls](docs/screenshots/settings.png)
+![Settings: Snowboard and Downhill MTB previews, connection options, desktop controls and network settings](docs/screenshots/settings.png)
 
 Choose **Snowboard** or **Downhill MTB** under **Settings → Appearance**. Both have light and dark variants. The snowboard carries the download readout; the bike hub doubles as a speed gauge. Changing the theme or language does not restart Xray.
 
@@ -104,7 +110,7 @@ dbus-run-session -- xvfb-run -a /usr/bin/python3 -B -m unittest -v
 sh build.sh
 ```
 
-The package is written one directory above `vezdehod-linux`. The build verifies the bundled Xray binary and both routing databases against pinned SHA-256 values. It **does not** rebuild the core. For a separate core build, see [the rebuild script](vezdehod-linux/core/rebuild.sh), [Linux patch](vezdehod-linux/core/next-linux.patch) and [socket lookup tests](vezdehod-linux/core/next_lookup_linux_test.go). The reference toolchain is Go 1.27.5.
+The build writes `vezdehod-next_0.3.14_amd64.deb` in the repository root. From that directory, run `sudo apt install ./vezdehod-next_0.3.14_amd64.deb` after quitting the previous client. The build verifies the bundled Xray binary and both routing databases against pinned SHA-256 values. It **does not** rebuild the core. For a separate core build, see [the rebuild script](vezdehod-linux/core/rebuild.sh), [Linux patch](vezdehod-linux/core/next-linux.patch) and [socket lookup tests](vezdehod-linux/core/next_lookup_linux_test.go). The reference toolchain is Go 1.27.5.
 
 ### Continuous integration
 
@@ -116,6 +122,7 @@ The package is written one directory above `vezdehod-linux`. The build verifies 
 | --- | --- |
 | Desktop UI, settings and translations | [app.py](vezdehod-linux/app.py) · [views.py](vezdehod-linux/views.py) · [i18n.py](vezdehod-linux/i18n.py) |
 | Profiles, routing and Xray lifecycle | [profiles.py](vezdehod-linux/profiles.py) · [routes.py](vezdehod-linux/routes.py) · [engine.py](vezdehod-linux/engine.py) |
+| Offline ad and tracker library | [filters.txt](vezdehod-linux/assets/filters.txt) |
 | Tray, charts and visual themes | [tray.py](vezdehod-linux/tray.py) · [chart.py](vezdehod-linux/chart.py) · [style.css](vezdehod-linux/style.css) |
 | Linux integration and packaging | [tun-helper](vezdehod-linux/tun-helper) · [packaging](vezdehod-linux/packaging) · [build.sh](vezdehod-linux/build.sh) |
 
