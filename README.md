@@ -67,6 +67,12 @@ With these rules, Firefox traffic to `example.org` goes through the VPN when the
 
 Use **Check route** to preview a rule against a host or process. This evaluates the list, not a live connection. Process names are case-sensitive. If the client cannot determine the process or hostname, the corresponding rule may not match. Network changes apply on the next full connection. With rules off, the subscription controls routing.
 
+### Unified rule list (0.3.12)
+
+In **Rules → ＋ Rule**, choose **Application** or **Any app**. Choose **Mixed** to give an application different routes for different destinations. Expand a row to add exact domains, domains with subdomains, or IP networks. The count stays visible when the row is collapsed. Each group is evaluated at its position in the main list. If no condition matches, use the application's fallback route or, for **Any app**, continue down the list. Existing global destination rules keep their priority. No browser extension is needed.
+
+With a direct default route in TUN and compatible DNS, Next can derive selected names from standard DNS queries. IP/network rules keep original addresses, so their presence disables synthetic DNS mapping. Private DNS, cached addresses and hidden hostnames can still prevent a name match. See the [Russian guide](vezdehod-linux/README.md) for limitations.
+
 ## Appearance and desktop integration
 
 ![Settings in the dark Snowboard theme, with appearance, connection and desktop controls](docs/screenshots/settings.png)

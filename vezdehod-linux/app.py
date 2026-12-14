@@ -21,7 +21,8 @@ from engine import ROOT, Session, download, probe
 from profiles import PING_LIFETIME, Problem, best_node, display_name, load, ping_order, recent, save
 from tray import Traffic, Tray, volume, rate, proxy_counts
 from chart import gauge, texture
-from views import RulesView, box, button, label, language_dropdown, preferences, settings_page, wifi_id, clickable
+from views import (RulesView, action_button, box, button, clickable, icon_label, label, language_dropdown,
+                   page_heading, preferences, settings_page, wifi_id)
 
 
 def stamp(seconds):
@@ -63,6 +64,7 @@ def location_widget(node):
         if pix:
             icon = Gtk.Image.new_from_pixbuf(pix)
             icon.set_pixel_size(24)
+            icon.add_css_class('country-flag')
             field.append(icon)
         else:
             field.append(label(part.strip(), 'heading', i == widest))
@@ -124,6 +126,7 @@ class Window(Gtk.ApplicationWindow):
         self.next_expiry = None
         self.proxy_pending = False
         self.set_icon_name('vezdehod-next')
+        Gtk.IconTheme.get_for_display(self.get_display()).add_search_path(str(ROOT / 'assets'))
         header = Gtk.HeaderBar()
         title = box()
         logo = Gtk.Image.new_from_file(str(ROOT / 'vezdehod-next.svg'))
@@ -157,10 +160,10 @@ class Window(Gtk.ApplicationWindow):
         if self.note_timer:
             GLib.source_remove(self.note_timer)
         page = self.stack.get_visible_child_name()
-        self.build_content(self.index, self.only_stars.get_active(), self.rules.active_filter)
+        self.build_content(self.index, self.only_stars.get_active(), (self.rules.expanded, self.rules.full))
         self.stack.set_visible_child_name(page)
 
-    def build_content(self, index, stars=False, rule_filter=0):
+    def build_content(self, index, stars=False, rule_groups=None):
         self.set_title(tr('Вездеход Next'))
         self.brand.set_text(tr('Вездеход'))
         self.language_picker.set_tooltip_text(tr('Язык интерфейса'))
@@ -171,12 +174,12 @@ class Window(Gtk.ApplicationWindow):
         self.set_child(layout)
         side = box(True, 0, 'side')
         side.set_hexpand(False)
-        side.set_size_request(312, -1)
+        side.set_size_request(280, -1)
         layout.append(side)
         artwork = Gtk.Overlay(halign=Gtk.Align.CENTER)
         artwork.set_vexpand(False)
         art = box(True, 0, 'art')
-        art.set_size_request(312, 407)
+        art.set_size_request(280, 365)
         art.set_halign(Gtk.Align.CENTER)
         self.power = button(tr('Подключить'), self.toggle, style='power')
         dial = Gtk.Overlay(can_target=False)
@@ -197,12 +200,13 @@ class Window(Gtk.ApplicationWindow):
         self.board.set_halign(Gtk.Align.START)
         self.board.set_valign(Gtk.Align.START)
         self.board.set_can_target(False)
-        self.board.set_margin_start(95)
-        self.board.set_margin_top(204)
+        self.board.set_margin_start(85)
+        self.board.set_margin_top(183)
         self.board.set_visible(False)
         artwork.add_overlay(self.board)
         side.append(artwork)
         self.status = label(tr('Отключено'), 'status')
+        self.status.set_halign(Gtk.Align.CENTER)
         side.append(self.status)
         self.current = label('', 'current')
         self.current.set_ellipsize(Pango.EllipsizeMode.END)
@@ -254,53 +258,71 @@ class Window(Gtk.ApplicationWindow):
         self.note.connect('notify::label', self.show_note)
         overlay.add_overlay(self.note)
         main = box(True, 0, 'main')
+        main.add_css_class('servers-page')
+        self.add = action_button(tr('Добавить подписку'), self.add_dialog, 'add', 'blue')
+        self.check = action_button(tr('Обновить пинг'), self.batch, 'pulse', 'pulse')
+        self.check_caption = self.check.get_child().get_last_child()
+        main.append(page_heading(tr('Серверы'), tr('Подписка и задержка соединения'), self.check, self.add))
         self.stack.add_titled(main, 'servers', tr('Серверы'))
-        self.rules = RulesView(self, rule_filter)
+        self.rules = RulesView(self, rule_groups)
         self.stack.add_titled(self.rules.page, 'rules', tr('Правила'))
         self.settings = Gtk.Frame()
         self.settings.set_child(settings_page(self))
         self.stack.add_titled(self.settings, 'settings', tr('Настройки'))
+        tab = self.nav.get_first_child()
+        for key, title in [('servers', tr('Серверы')), ('rules', tr('Правила')), ('settings', tr('Настройки'))]:
+            tab.set_child(icon_label(title, key))
+            tab = tab.get_next_sibling()
         self.theme(self.prefs.get('light', False))
         bar = box(spacing=8, style='actions')
         main.append(bar)
-        self.combo = Gtk.DropDown()
+        bar.append(Gtk.Image(icon_name='vz-layers-symbolic', pixel_size=25, css_classes=['subscription-icon']))
+        subscription = box(True, 2)
+        subscription.set_hexpand(True)
+        bar.append(subscription)
+        self.combo = Gtk.DropDown(halign=Gtk.Align.START)
         self.combo.set_size_request(148, -1)
         self.combo.add_css_class('subscription')
         self.combo.connect('notify::selected', self.change_sub)
-        bar.append(self.combo)
-        self.add = button(tr('Добавить подписку'), self.add_dialog, 'list-add-symbolic', 'mini')
-        bar.append(self.add)
-        self.remove = button(tr('Удалить подписку'), self.remove_dialog, 'user-trash-symbolic', 'mini')
-        bar.append(self.remove)
-        bar.append(box())
-        bar.get_last_child().set_hexpand(True)
-        self.only_stars = Gtk.ToggleButton(icon_name='starred-symbolic', tooltip_text=tr('Только избранные'),
-                                          valign=Gtk.Align.CENTER)
-        self.only_stars.add_css_class('favorites')
-        self.only_stars.set_active(stars)
-        self.only_stars.connect('toggled', lambda *_: self.render())
-        bar.append(self.only_stars)
-        self.sort = Gtk.DropDown.new_from_strings([tr('По пингу'), tr('По подписке'), tr('По имени')])
-        self.sort.set_selected(self.prefs['sort'])
-        self.sort.connect('notify::selected', self.sort_changed)
-        bar.append(self.sort)
-        self.refresh = button(tr('Обновить подписку'), self.download, 'view-refresh-symbolic', 'tool')
-        self.check = button(tr('Обновить пинг'), self.batch, style='pulse')
-        bar.append(self.refresh)
-        bar.append(self.check)
-        self.form = Gtk.Revealer()
-        main.append(self.form)
-        meta = box(style='meta')
+        subscription.append(self.combo)
+        meta = box(spacing=8, style='meta')
         self.loading = Gtk.Spinner(visible=False)
         meta.append(self.loading)
-        self.summary = label('', 'muted', True)
+        self.summary = label('', 'server-summary-text', True)
         self.expiry = label('', 'muted')
         meta.append(self.summary)
         meta.append(self.expiry)
-        main.append(meta)
+        subscription.append(meta)
+        self.refresh = button(tr('Обновить подписку'), self.download, 'view-refresh-symbolic', 'tool')
+        bar.append(self.refresh)
+        self.remove = button(tr('Удалить подписку'), self.remove_dialog, 'user-trash-symbolic', 'tool')
+        bar.append(self.remove)
+        self.form = Gtk.Revealer()
+        main.append(self.form)
+        filters = box(spacing=6, style='filters')
+        all_servers = Gtk.ToggleButton(valign=Gtk.Align.CENTER)
+        all_servers.set_child(icon_label(tr('Все серверы'), 'servers'))
+        filters.append(clickable(all_servers))
+        self.only_stars = Gtk.ToggleButton(tooltip_text=tr('Только избранные'), valign=Gtk.Align.CENTER)
+        stars_face = box(spacing=5)
+        stars_face.append(Gtk.Image.new_from_icon_name('starred-symbolic'))
+        stars_face.append(label(tr('Избранные')))
+        self.only_stars.set_child(stars_face)
+        self.only_stars.add_css_class('favorites')
+        self.only_stars.set_group(all_servers)
+        (self.only_stars if stars else all_servers).set_active(True)
+        self.only_stars.connect('toggled', lambda *_: self.render())
+        self.sort = Gtk.DropDown.new_from_strings([tr('По пингу'), tr('По подписке'), tr('По имени')])
+        self.sort.set_selected(self.prefs['sort'])
+        self.sort.connect('notify::selected', self.sort_changed)
+        filters.append(self.only_stars)
+        filters.append(label('', expand=True))
+        filters.append(self.sort)
+        main.append(filters)
         columns = box(spacing=0, style='columns')
+        columns.append(column('', 45, 'caption'))
         columns.append(label(tr('Локация'), 'caption', True))
-        for title, width in [(tr('Протокол'), 115), (tr('Транспорт'), 164), (tr('Пинг'), 116), ('', 45)]:
+        for title, width in [(tr('Протокол'), 115), (tr('Транспорт'), 164), (tr('Пинг'), 116)]:
             heading = column(title, width, 'caption')
             if title == tr('Пинг'):
                 heading.set_xalign(.65)
@@ -532,7 +554,7 @@ class Window(Gtk.ApplicationWindow):
         checking = self.cancel is not None and self.sub is self.ping_sub
         self.check.set_sensitive(bool(self.sub) and not self.busy)
         if not checking:
-            self.check.set_label(tr('Обновить пинг'))
+            self.check_caption.set_text(tr('Обновить пинг'))
         self.check.set_tooltip_text(tr('Отменить проверку') if checking else tr('Обновить пинг всей подписки'))
         for ident, (row, _, _) in self.rows.items():
             self.row_controls(ident, row)
@@ -543,9 +565,8 @@ class Window(Gtk.ApplicationWindow):
         state = (not self.busy, bool(self.session), selected)
         if row.control_state == state:
             return
-        row.get_first_child().set_sensitive(not self.busy)
-        row.get_first_child().get_next_sibling().set_sensitive(not self.busy)
-        row.get_last_child().set_sensitive(not self.busy)
+        row.set_sensitive(not self.busy)
+        row.connected.set_visible(selected and bool(self.session))
         row.control_state = state
         if state[2]:
             row.add_css_class('selected')
@@ -627,6 +648,9 @@ class Window(Gtk.ApplicationWindow):
             info = box(spacing=0)
             proto, transport = details(node)
             info.append(location_widget(node))
+            row.connected = label(tr('Подключён'), 'connected-badge')
+            row.connected.set_valign(Gtk.Align.CENTER)
+            info.append(row.connected)
             info.append(column(proto, 115, 'proto'))
             info.append(column(transport, 164, 'transport'))
             choose.set_child(info)
@@ -663,13 +687,13 @@ class Window(Gtk.ApplicationWindow):
             row.append(test)
             fav = button(tr('В избранное'), lambda n=node: self.star(n), 'non-starred-symbolic', 'mini')
             fav.set_size_request(45, -1)
-            row.append(fav)
+            row.prepend(fav)
             row.control_state = None
             self.row_cache[id(node)] = (row, ms, node)
         return self.row_cache[id(node)]
 
     def update_star(self, row, active):
-        fav = row.get_last_child()
+        fav = row.get_first_child()
         if fav.has_css_class('gold') == active:
             return
         fav.set_icon_name('starred-symbolic' if active else 'non-starred-symbolic')
@@ -825,7 +849,7 @@ class Window(Gtk.ApplicationWindow):
 
     def ping_progress(self):
         finished = self.ping_total - len(self.ping_jobs)
-        self.check.set_label(tr('Отмена · {}/{}', finished, self.ping_total))
+        self.check_caption.set_text(tr('Отмена · {}/{}', finished, self.ping_total))
         self.summary.set_text(tr('Ответили: {}    ·    Нет ответа: {}', self.ping_ok, finished - self.ping_ok))
         self.expiry.set_text(tr('Проверка пинга'))
 

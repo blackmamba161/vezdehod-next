@@ -49,7 +49,7 @@ def runtime(node, port, password, tun=False, policy=None, mtu=1500, public_port=
         for rule in c.get('routing', {}).get('rules', []):
             if 'app-entry' in rule.get('inboundTag', []):
                 rule['inboundTag'].append('app-probe')
-    routes.apply(c, policy)
+    routes.apply(c, policy, tun)
     return c
 
 

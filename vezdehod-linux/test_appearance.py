@@ -25,7 +25,7 @@ class AppearanceTests(unittest.TestCase):
                 if isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'tr':
                     if isinstance(call.args[0], ast.Constant):
                         self.assertIn(call.args[0].value, i18n.MESSAGES)
-        for key in (*routes.TARGETS.values(), *routes.KINDS.values()):
+        for key in (*routes.TARGETS.values(), *routes.KINDS.values(), *routes.FILTERS.values()):
             self.assertIn(key, i18n.MESSAGES)
         def fields(s):
             return [(name, fmt) for _, name, fmt, _ in Formatter().parse(s) if name is not None]
@@ -41,6 +41,130 @@ class AppearanceTests(unittest.TestCase):
             self.assertEqual(app.rate(2 ** 20), '1.0 ' + unit)
         i18n.set_language('unsupported')
         self.assertEqual(i18n.tr('Настройки'), 'Settings')
+
+    @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
+    def test_filter_library_controls(self):
+        prefs = {'policy': {'enabled': False, 'items': []}}
+        w = Mock(prefs=prefs)
+        panel = views.protection_panel(w)
+        head, details = list(panel)
+        master = head.get_last_child()
+        self.assertFalse(master.get_active())
+        self.assertNotIn('protection', prefs['policy'])
+        master.set_active(True)
+        head.get_last_child().get_prev_sibling().set_active(True)
+        self.assertTrue(details.get_reveal_child())
+        _, grid, toolbar, results = list(details.get_child())
+        settings = prefs['policy']['protection']
+        search = toolbar.get_first_child()
+        search.set_text('ad.doubleclick.net')
+        search.emit('search-changed')
+        self.assertEqual(results.get_first_child().get_first_child().get_text(), 'doubleclick.net')
+        results.get_first_child().get_last_child().emit('clicked')
+        self.assertIsNone(routes.blocked_by(settings, 'ad.doubleclick.net'))
+        toolbar.get_first_child().get_next_sibling().set_active(True)
+        results.get_first_child().get_last_child().emit('clicked')
+        self.assertEqual(routes.blocked_by(settings, 'ad.doubleclick.net'), 'ads')
+        grid.get_child_at(1, 0).get_last_child().set_active(False)
+        self.assertIsNone(routes.blocked_by(settings, 'mc.yandex.ru'))
+        self.assertEqual(prefs['policy']['items'], [])
+        self.assertEqual(w.persist.call_count, 4)
+
+    @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
+    def test_server_flag_is_a_color_image(self):
+        node = {'name': '🇪🇪 Tallinn'}
+        widget = app.location_widget(node).get_first_child()
+        self.assertIsInstance(widget, app.Gtk.Image)
+        self.assertTrue(widget.has_css_class('country-flag'))
+        pix = app.flag_image('🇪🇪')
+        pixels = pix.get_pixels()
+        self.assertTrue(any(max(pixels[i:i+3]) - min(pixels[i:i+3]) > 25
+                            for y in range(pix.get_height())
+                            for i in range(y * pix.get_rowstride(), y * pix.get_rowstride() +
+                                           pix.get_width() * pix.get_n_channels(), pix.get_n_channels())))
+
+    @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
+    def test_mixed_rule_expands_inside_application_row(self):
+        gtk = app.Gtk.Application(application_id='local.blackmamba.VezdehodNext.MixedRulesTest',
+                                  flags=Gio.ApplicationFlags.NON_UNIQUE)
+        gtk.register(None)
+        with tempfile.TemporaryDirectory() as d, patch.object(profiles, 'HOME', Path(d)), \
+             patch('views.routes.legacy', return_value=[]), patch('app.Tray'), \
+             patch.object(app.GLib, 'timeout_add_seconds'):
+            w = app.Window(gtk)
+            try:
+                w.stack.set_visible_child_name('rules')
+                view = w.rules
+                view.edit()
+                kind = view.form.get_child().get_first_child().get_first_child()
+                entry = kind.get_next_sibling().get_next_sibling()
+                target = entry.get_next_sibling()
+                self.assertEqual(kind.get_model().get_n_items(), 2)
+                self.assertEqual(target.get_model().get_n_items(), 4)
+                kind.set_selected(1)
+                self.assertFalse(target.get_visible())
+                kind.set_selected(0)
+                self.assertTrue(target.get_visible())
+                target.set_selected(3)
+                entry.set_text('firefox')
+                entry.emit('activate')
+
+                row = view.content.get_first_child()
+                panel = row.get_next_sibling()
+                toggle = row.get_first_child().get_next_sibling()
+                self.assertIn('0 conditions', toggle.get_tooltip_text())
+                self.assertTrue(panel.get_reveal_child())
+                toggle.emit('clicked')
+                self.assertFalse(panel.get_reveal_child())
+                toggle.emit('clicked')
+                toolbar = panel.get_child().get_last_child()
+                toolbar.get_last_child().emit('clicked')
+                nested_form = panel.get_child().get_first_child().get_next_sibling()
+                kind = nested_form.get_child().get_first_child().get_first_child()
+                self.assertEqual(kind.get_model().get_n_items(), 3)
+                entry = kind.get_next_sibling()
+                entry.set_text('example.org')
+                entry.emit('activate')
+
+                rule = views.preferences()['policy']['items'][0]
+                self.assertEqual((rule['value'], rule['target'], rule['default']), ('firefox', 'mixed', 'direct'))
+                self.assertEqual(rule['items'], [routes.item('suffix', 'example.org', 'vpn')])
+                row = view.content.get_first_child()
+                self.assertTrue(row.get_next_sibling().get_reveal_child())
+                self.assertIn('1 condition', row.get_first_child().get_next_sibling().get_tooltip_text())
+                for n in range(3):
+                    view.items[0]['items'].append(routes.item('domain', f'test{n}.example.org', 'direct'))
+                view.render()
+                more = view.content.get_first_child().get_next_sibling().get_child().get_last_child().get_prev_sibling()
+                self.assertEqual(more.get_label(), '1 more')
+                more.emit('clicked')
+                self.assertEqual(view.content.get_first_child().get_next_sibling().get_child()
+                                 .get_last_child().get_prev_sibling().get_label(), 'Show first three')
+
+                # Switching to a whole-app route must not erase the user's conditions.
+                expected = list(view.items[0]['items'])
+                view.items[0]['default'] = 'block'
+                for target_index in (0, 3):
+                    view.edit(0)
+                    body = view.form.get_child()
+                    body.get_first_child().get_last_child().get_prev_sibling().set_selected(target_index)
+                    body.get_last_child().get_last_child().emit('clicked')
+                    if not target_index:
+                        self.assertEqual(routes.matched_target(view.items[0], 'other.example'), 'vpn')
+                restored = views.preferences()['policy']['items'][0]
+                self.assertEqual(restored['items'], expected)
+                self.assertEqual(restored['default'], 'block')
+
+                view.edit()
+                body = view.form.get_child()
+                body.get_first_child().get_first_child().set_selected(1)
+                body.get_last_child().get_last_child().emit('clicked')
+                self.assertEqual(view.items[0], routes.any_application())
+                self.assertIn('Any app', view.content.get_first_child().get_first_child().get_next_sibling().get_tooltip_text())
+            finally:
+                w.exiting = True
+                w.close_request()
+                w.destroy()
 
     @unittest.skipUnless(app.Gdk.Display.get_default(), 'Requires a GTK display')
     def test_language_and_scene_keep_session(self):

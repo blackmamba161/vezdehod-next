@@ -9,7 +9,7 @@ doc=$stage/usr/share/doc/vezdehod-next
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$lib/bin" "$doc"
 cat > "$stage/DEBIAN/control" <<'CONTROL'
 Package: vezdehod-next
-Version: 0.3.8
+Version: 0.3.14
 Section: net
 Priority: optional
 Architecture: amd64
@@ -29,7 +29,7 @@ policy=local.blackmamba.vezdehod-next.policy
 install -Dm644 "packaging/$policy" "$stage/usr/share/polkit-1/actions/$policy"
 install -m 644 profiles.py engine.py chart.py views.py routes.py tray.py i18n.py style.css vezdehod-next.svg "$lib/"
 mkdir -p "$lib/assets/flags"
-install -m 644 assets/*.png assets/*.svg "$lib/assets/"
+install -m 644 assets/*.png assets/*.svg assets/filters.txt "$lib/assets/"
 install -m 644 assets/flags/*.png "$lib/assets/flags/"
 mkdir -p "$doc/core"
 install -m 644 core/Xray-core-26.11.9.tar.gz core/next-linux.patch core/rebuild.sh core/next_lookup_linux_test.go "$doc/core/"
@@ -43,4 +43,4 @@ install -Dm644 "$desktop" "$stage/usr/share/applications/$desktop"
 service=local.blackmamba.VezdehodNext.service
 install -Dm644 "packaging/$service" "$stage/usr/share/dbus-1/services/$service"
 chmod 755 "$stage"
-dpkg-deb --root-owner-group -Zzstd -z7 --build "$stage" ../vezdehod-next_0.3.8_amd64.deb
+dpkg-deb --root-owner-group -Zzstd -z7 --build "$stage" ../vezdehod-next_0.3.14_amd64.deb
