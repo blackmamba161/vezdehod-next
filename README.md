@@ -5,7 +5,9 @@
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.18~next14 · Source preview** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
+  **0.3.18~next14** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
+
+  **[Download DEB for Ubuntu 26.04 (amd64)](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next14/vezdehod-next_0.3.18-next14_amd64.deb)** · [SHA-256](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next14/vezdehod-next_0.3.18-next14_amd64.deb.sha256) · [Releases](https://github.com/blackmamba161/vezdehod-next/releases)
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
@@ -14,13 +16,13 @@
 
 [Change a route](#change-a-route-from-the-journal) · [Check a site’s route](#check-a-live-route) · [Find Codex traffic](#codex-in-vs-code) · [Block a process](#temporary-process-blocks) · [Settings gallery](#settings)
 
-*Screenshots show next13 with a demo subscription, sample addresses and simulated traffic. Bring your own VPN subscription.*
+*Screenshots use a demo subscription, sample addresses and simulated traffic. Bring your own VPN subscription.*
 
-**next14:** TUN tries recently active processes first, verifying the socket owner on every connection. Xray provider TCP sockets now use a 20-second timeout for unacknowledged data unless the profile specifies its own value. This is not an idle timeout or a guarantee of application recovery within 20 seconds.
+**next14:** TUN checks recently active processes first and verifies each socket owner. TCP lookups now use both endpoints to distinguish connections that share a local port. Xray provider TCP sockets now use a 20-second timeout for unacknowledged data unless the profile specifies its own value. This is not an idle timeout or a guarantee of application recovery within 20 seconds.
 
 ## Change a route from the journal
 
-In **next13**, the journal edits the same ordered list you see in [Rules](#routing). Start with **TUN → Use rules** enabled. In **Journal**, turn on **Log destinations** and open a new connection. Find the site under **Live** or **Connections**.
+The journal edits the same ordered list you see in [Rules](#routing). Start with **TUN → Use rules** enabled. In **Journal**, turn on **Log destinations** and open a new connection. Find the site under **Live** or **Connections**.
 
 | 1. Open **⋮** beside the site | 2. Choose the scope, group and server |
 | --- | --- |
@@ -70,18 +72,18 @@ Changing a route does not remove a filter or override strict mode. Reconnect aft
 
 Use **Ubuntu 26.04 amd64** with GTK 4.16 or later. System VPN mode also needs a local desktop session, NetworkManager, systemd-resolved, polkit and `/dev/net/tun`. Run the app as your regular user.
 
-1. [Build the current source](#build-from-source), or download **vezdehod-next-linux-amd64** from a successful [Linux CI run on main](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml?query=branch%3Amain). Check the revision. GitHub requires sign-in for CI artifacts.
-2. If upgrading, choose **Quit** in the tray. Closing the window normally just hides it. Quitting disconnects the VPN; the installed update takes effect on the next launch.
-3. Extract the CI archive and verify its checksum with `sha256sum -c 'vezdehod-next_0.3.18~next14_amd64.deb.sha256'`. Skip this step for a local build. From the directory containing the DEB, install it with:
+1. Download the [DEB](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next14/vezdehod-next_0.3.18-next14_amd64.deb) and [SHA-256 file](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next14/vezdehod-next_0.3.18-next14_amd64.deb.sha256) from [GitHub Releases](https://github.com/blackmamba161/vezdehod-next/releases/tag/v0.3.18-next14) into the same folder. No GitHub sign-in is needed. The source archives are not installers.
+2. In that folder, run the following command. Installation starts only if the checksum matches.
 
    ```sh
-   sudo apt install './vezdehod-next_0.3.18~next14_amd64.deb'
+   sha256sum -c vezdehod-next_0.3.18-next14_amd64.deb.sha256 && sudo apt install ./vezdehod-next_0.3.18-next14_amd64.deb
    ```
 
+3. **Upgrading?** When you can briefly disconnect, choose **Quit** from the tray and relaunch the client. Closing the window normally just hides it. An already running instance keeps the old code until restarted.
 4. Open **Vezdehod Next** from the desktop menu or run `vezdehod-next`. Choose **Servers → Add subscription**, paste a trusted HTTPS link and select a server.
 5. In **Settings → Connection**, select **VPN · TUN** or **SOCKS5**, then **Apply**. Disconnect any conflicting TUN client first. Press the power button to connect.
 
-[Published releases](https://github.com/blackmamba161/vezdehod-next/releases) are separate from CI builds. The older [0.3.8 release](https://github.com/blackmamba161/vezdehod-next/releases/tag/v0.3.8) does not include mixed app rules, filter controls or the current settings UI.
+For development builds, see [Build from source](#build-from-source) or [Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml). CI artifacts are temporary and require GitHub sign-in.
 
 ## Settings
 
@@ -244,7 +246,7 @@ dbus-run-session -- xvfb-run -a /usr/bin/python3 -B -m unittest -v
 sh build.sh
 ```
 
-The DEB is written to the repository root. Follow [Install](#install) from step 2.
+The local build writes the DEB to the repository root, using the Debian version string in the filename. From that directory, run `sudo apt install './vezdehod-next_0.3.18~next14_amd64.deb'`, then follow [Install](#install) from step 3. The release checksum applies only to the published binary.
 
 The build verifies both binaries, the sing-box source archive and routing data against pinned SHA-256 values. It does not rebuild the cores. See the [Xray build script](vezdehod-linux/core/rebuild.sh) and the [sing-box build script](vezdehod-linux/core/nextbox/build.sh). The reference toolchain is Go 1.27.5.
 
