@@ -5,9 +5,9 @@
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.18~next14** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
+  **0.3.18~next15** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
 
-  **[Download DEB for Ubuntu 26.04 (amd64)](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next14/vezdehod-next_0.3.18-next14_amd64.deb)** · [SHA-256](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next14/vezdehod-next_0.3.18-next14_amd64.deb.sha256) · [Releases](https://github.com/blackmamba161/vezdehod-next/releases)
+  **[Download DEB for Ubuntu 26.04 (amd64)](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next15/vezdehod-next_0.3.18-next15_amd64.deb)** · [SHA-256](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next15/vezdehod-next_0.3.18-next15_amd64.deb.sha256) · [Releases](https://github.com/blackmamba161/vezdehod-next/releases)
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
@@ -18,7 +18,7 @@
 
 *Screenshots use a demo subscription, sample addresses and simulated traffic. Bring your own VPN subscription.*
 
-**next14:** TUN checks recently active processes first and verifies each socket owner. TCP lookups now use both endpoints to distinguish connections that share a local port. Xray provider TCP sockets now use a 20-second timeout for unacknowledged data unless the profile specifies its own value. This is not an idle timeout or a guarantee of application recovery within 20 seconds.
+**next15 fixes a DNS loop when connecting to a VPN server by hostname.** If the server probe worked but the HTTPS check timed out after starting TUN, upgrade and restart the client from the tray. No DNS cache flush, direct website rules or changes to DNS over VPN are required.
 
 ## Change a route from the journal
 
@@ -72,11 +72,11 @@ Changing a route does not remove a filter or override strict mode. Reconnect aft
 
 Use **Ubuntu 26.04 amd64** with GTK 4.16 or later. System VPN mode also needs a local desktop session, NetworkManager, systemd-resolved, polkit and `/dev/net/tun`. Run the app as your regular user.
 
-1. Download the [DEB](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next14/vezdehod-next_0.3.18-next14_amd64.deb) and [SHA-256 file](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next14/vezdehod-next_0.3.18-next14_amd64.deb.sha256) from [GitHub Releases](https://github.com/blackmamba161/vezdehod-next/releases/tag/v0.3.18-next14) into the same folder. No GitHub sign-in is needed. The source archives are not installers.
+1. Download the [DEB](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next15/vezdehod-next_0.3.18-next15_amd64.deb) and [SHA-256 file](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next15/vezdehod-next_0.3.18-next15_amd64.deb.sha256) from [GitHub Releases](https://github.com/blackmamba161/vezdehod-next/releases/tag/v0.3.18-next15) into the same folder. No GitHub sign-in is needed. The source archives are not installers.
 2. In that folder, run the following command. Installation starts only if the checksum matches.
 
    ```sh
-   sha256sum -c vezdehod-next_0.3.18-next14_amd64.deb.sha256 && sudo apt install ./vezdehod-next_0.3.18-next14_amd64.deb
+   sha256sum -c vezdehod-next_0.3.18-next15_amd64.deb.sha256 && sudo apt install ./vezdehod-next_0.3.18-next15_amd64.deb
    ```
 
 3. **Upgrading?** When you can briefly disconnect, choose **Quit** from the tray and relaunch the client. Closing the window normally just hides it. An already running instance keeps the old code until restarted.
@@ -160,6 +160,7 @@ Network options are split across **Connection**, **DNS** and **Protection**. Rec
 
 - **Strict TUN mode** is opt-in. Within the tunnel, it replaces direct routes, including the fallback for an unidentified process, with the VPN route. Block rules stay in force. It also works when the user rule list is disabled. A profile with an ambiguous outgoing route such as a balancer is rejected instead of guessing.
 - **DNS over VPN** sends queries to the configured tunnel resolvers via the VPN, even when other traffic uses split routing. Strict mode already routes this traffic through the VPN. This does not control browser DoH, other interfaces, or bootstrap DNS used to locate the VPN endpoint.
+- **VPN endpoint lookup.** TUN uses the direct DNS pair for A/AAAA queries matching the exact endpoint names of the active profile, dedicated rule servers and temporary probes, including in strict mode. The direct resolver may see these names. This does not add direct traffic routes or automatically include subdomains, TLS server names or the entire subscription. DNS filters still apply.
 - **Connection checks** verify OS routes, link DNS, live resolver responses and a private transport HTTPS probe. The default interval is 30 seconds and the default failure threshold is three. Recovery first retries the active server, then the configured backup. Exits of either core are watched separately. Manual checks also report a system DNS lookup.
 
 The desktop process keeps the TUN descriptor open during core recovery and retries with a delay of 5–60 seconds. Existing connections can break. Disconnect manually to release TUN.
@@ -246,7 +247,7 @@ dbus-run-session -- xvfb-run -a /usr/bin/python3 -B -m unittest -v
 sh build.sh
 ```
 
-The local build writes the DEB to the repository root, using the Debian version string in the filename. From that directory, run `sudo apt install './vezdehod-next_0.3.18~next14_amd64.deb'`, then follow [Install](#install) from step 3. The release checksum applies only to the published binary.
+The local build writes the DEB to the repository root, using the Debian version string in the filename. From that directory, run `sudo apt install './vezdehod-next_0.3.18~next15_amd64.deb'`, then follow [Install](#install) from step 3. The release checksum applies only to the published binary.
 
 The build verifies both binaries, the sing-box source archive and routing data against pinned SHA-256 values. It does not rebuild the cores. See the [Xray build script](vezdehod-linux/core/rebuild.sh) and the [sing-box build script](vezdehod-linux/core/nextbox/build.sh). The reference toolchain is Go 1.27.5.
 

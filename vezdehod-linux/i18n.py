@@ -454,9 +454,11 @@ MESSAGES = {
         'Todo el tráfico TUN por VPN, incluso las rutas directas. Se mantienen los bloqueos.',
         'TUN-Verkehr einschließlich direkter Routen über VPN. Sperren bleiben aktiv.', '所有 TUN 流量均通过 VPN，包括直连规则。保留拦截规则。'),
     'DNS через VPN': ('DNS over VPN', 'DNS por VPN', 'DNS über VPN', '通过 VPN 解析 DNS'),
-    'Запросы к DNS туннеля через сервер. В строгом режиме включено всегда.': (
-        'Send tunnel DNS queries via the server. Always on in strict mode.', 'DNS del túnel por el servidor. Siempre activo en modo estricto.',
-        'Tunnel-DNS über den Server. Im strikten Modus immer aktiv.', '隧道 DNS 查询通过服务器发送，严格模式下始终启用。'),
+    'В строгом режиме включено всегда. Имена самих VPN-узлов разрешаются напрямую.': (
+        'Always on in strict mode. VPN server names are resolved directly.',
+        'Siempre activo en modo estricto. Los nombres de los servidores VPN se resuelven directamente.',
+        'Im strikten Modus immer aktiv. VPN-Servernamen werden direkt aufgelöst.',
+        '严格模式下始终启用。VPN 服务器自身的域名通过直连解析。'),
     'Контроль связи': ('Connection checks', 'Control de conexión', 'Verbindungsprüfung', '连接检测'),
     'Маршруты, DNS и HTTPS каждые 30 с. После трёх ошибок — восстановление.': (
         'Check routes, DNS and HTTPS every 30 s. Reconnect after three failures.',

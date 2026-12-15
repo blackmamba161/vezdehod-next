@@ -9,7 +9,7 @@ doc=$stage/usr/share/doc/vezdehod-next
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$lib/bin" "$doc"
 cat > "$stage/DEBIAN/control" <<'CONTROL'
 Package: vezdehod-next
-Version: 0.3.18~next14
+Version: 0.3.18~next15
 Section: net
 Priority: optional
 Architecture: amd64
@@ -19,7 +19,7 @@ Description: Independent Vezdehod GTK client for Linux with sing-box and Xray-co
 CONTROL
 sha256sum -c <<'CHECKSUMS'
 e1b391804e153417648e22c511d95f09d5b2b14b8d8e2a859da43772a36edc53  bin/xray
-a007de018a785ff65dfcd6833e1de921f864d6f760b59f1c7889c746e1c2acf4  bin/nextbox
+b8d44431ea3b3fa33a01358a7e8cb137f676678a88c422b16af36a49bc89a2b4  bin/nextbox
 bf5a411e3fd582f4b87c74614a087cfb8518eb9a1b0e52b02ea702cfdabfbe78  core/nextbox/sing-box-1.12.25.zip
 283119b5c7679d3cc9a750e1b6da693ecfd42e5d5036b57f0c2d0505f76e36f4  bin/geoip.dat
 daaae9760ab5e687845817967257a6e9883d42ac9c09f4b774a32bd5cb39b4d7  bin/geosite.dat
@@ -53,4 +53,4 @@ install -Dm644 "$desktop" "$stage/usr/share/applications/$desktop"
 service=local.blackmamba.VezdehodNext.service
 install -Dm644 "packaging/$service" "$stage/usr/share/dbus-1/services/$service"
 chmod 755 "$stage"
-dpkg-deb --root-owner-group -Zzstd -z7 --build "$stage" '../vezdehod-next_0.3.18~next14_amd64.deb'
+dpkg-deb --root-owner-group -Zzstd -z7 --build "$stage" '../vezdehod-next_0.3.18~next15_amd64.deb'

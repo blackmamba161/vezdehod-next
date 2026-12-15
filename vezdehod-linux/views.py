@@ -1630,7 +1630,7 @@ def settings_page(window):
 
     for key, title, detail, icon in (
             ('strict', tr('Строгий режим TUN'), tr('Весь трафик TUN через VPN, включая прямые правила. Блокировки сохраняются.'), 'shield'),
-            ('vpn_dns', tr('DNS через VPN'), tr('Запросы к DNS туннеля через сервер. В строгом режиме включено всегда.'), 'globe'),
+            ('vpn_dns', tr('DNS через VPN'), tr('В строгом режиме включено всегда. Имена самих VPN-узлов разрешаются напрямую.'), 'globe'),
             ('monitor', tr('Контроль связи'), tr('Проверяет маршруты, DNS и HTTPS; падение процессов отслеживается отдельно.'), 'pulse')):
         control = switch(policy.get(key, key == 'monitor'), lambda v, k=key: network_change(k, v))
         control.set_tooltip_text(title)
@@ -1693,7 +1693,7 @@ def settings_page(window):
     controls.append(label('', expand=True))
     controls.append(button(tr('Копировать отчёт без IP и ссылок'), copy_report, style='rule-link'))
     tools.append(controls)
-    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next14   ·   Xray 26.11.9   ·   sing-box 1.12.25',
+    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next15   ·   Xray 26.11.9   ·   sing-box 1.12.25',
                                      'versions', True))
     def align_values(container, group):
         for child in container:

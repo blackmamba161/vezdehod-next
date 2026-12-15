@@ -39,6 +39,35 @@ class Network(unittest.TestCase):
             self.assertTrue(error)
             self.assertTrue(stats['system_dns'])
 
+    def test_provider_domains_only_include_exact_transport_endpoints(self):
+        node = {'config': {'outbounds': [
+            {'protocol': 'vless', 'settings': {'vnext': [{'address': 'Node.Example.org.'}, {'address': '192.0.2.3'}]},
+             'streamSettings': {'tlsSettings': {'serverName': 'disguise.example'}}},
+            {'protocol': 'hysteria', 'settings': {'address': 'hy.example'}},
+            {'protocol': 'trojan', 'settings': {'servers': [{'address': 'bücher.example'}, {'address': '[2001:db8::1]'}]}},
+            {'protocol': 'wireguard', 'settings': {'peers': [{'endpoint': 'wg.example:443'}, {'endpoint': '[::1]:443'}]}},
+            {'protocol': 'freedom', 'settings': {'address': 'ordinary.example'}},
+            {'protocol': 'dns', 'settings': {'address': 'dns.example'}},
+            {'protocol': 'socks', 'settings': {'servers': [{'address': '*.example.org'}, {'address': 'bad/path'}]}}]}}
+        self.assertEqual(engine.provider_domains(node), {'node.example.org', 'hy.example', 'xn--bcher-kva.example', 'wg.example'})
+        self.assertFalse(engine.provider_domains({'config': {}}))
+
+    def test_provider_dns_tracks_concurrent_probes_and_rejects_bad_updates(self):
+        router = tunnel.Router.__new__(tunnel.Router)
+        router.monitor_lock = tunnel.threading.Lock()
+        router.monitor = Mock()
+        router.provider_names = {}
+        router.samples = io.BytesIO(b'ok\nok\nerror\nok\n')
+        router.set_provider('vpn', {'first.test'})
+        router.set_provider('probe1', {'probe.test'})
+        router.set_provider('probe2', {'probe.test'})
+        router.set_provider('probe1', set())
+        with self.assertRaises(profiles.Problem):
+            router.set_provider('vpn', {'wrong.test'})
+        router.set_provider('probe2', set())
+        self.assertEqual(router.monitor.sendall.call_args.args[0], b'providers ["first.test"]\n')
+        self.assertEqual(router.provider_names, {'vpn': {'first.test'}})
+
     def test_provider_bounds_unacknowledged_data_not_idle_connections(self):
         node = {'config': {'outbounds': [
             {'tag': 'vpn', 'protocol': 'vless'},

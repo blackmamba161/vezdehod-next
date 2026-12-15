@@ -44,7 +44,7 @@
 +	nextlog.BaseDNS = r.rules
  	return nil
  }
-@@ -134,6 +135,10 @@
+@@ -134,6 +135,16 @@
  		currentRuleIndex = ruleIndex + 1
  	}
 -	for ; currentRuleIndex < len(r.rules); currentRuleIndex++ {
@@ -53,7 +53,19 @@
 +	if current := nextlog.Current(); current.Revision != 0 {
 +		rules = current.DNS
 +	}
++	// Keep filter rejects first. Only the exact A/AAAA lookup needed to
++	// reach a provider can use the uplink, never a data route or a suffix.
++	bootstrap := (metadata.QueryType == mDNS.TypeA || metadata.QueryType == mDNS.TypeAAAA) && nextlog.ProviderName(metadata.Domain)
++	if bootstrap {
++		rules = rules[:min(nextlog.DNSPrefix, len(rules))]
++	}
 +	for ; currentRuleIndex < len(rules); currentRuleIndex++ {
 +		currentRule := rules[currentRuleIndex]
  		if currentRule.WithAddressLimit() && !isAddressQuery {
  			continue
+@@ -204,0 +216,5 @@
++	if bootstrap {
++		if local, ok := r.transport.Transport("local"); ok {
++			return local, nil, -1
++		}
++	}

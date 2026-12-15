@@ -97,6 +97,15 @@ func monitor(ctx context.Context, file *os.File) {
 	input.Buffer(nil, 4<<20)
 	for input.Scan() {
 		command := input.Text()
+		if value, ok := strings.CutPrefix(command, "providers "); ok {
+			var names []string
+			if json.Unmarshal([]byte(value), &names) == nil && names != nil && nextlog.SetProviders(names) {
+				fmt.Fprintln(file, "ok")
+			} else {
+				fmt.Fprintln(file, "error")
+			}
+			continue
+		}
 		if value, ok := strings.CutPrefix(command, "policy "); ok {
 			if err := updatePolicy(ctx, []byte(value)); err != nil {
 				fmt.Fprintln(file, "error")

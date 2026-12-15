@@ -1325,12 +1325,13 @@ class Window(Gtk.ApplicationWindow):
             self.form.set_reveal_child(False)
         direct = bool(self.session and self.state['mode'] == 'tun')
         interface = self.session.interface if direct else None
+        router = self.session.router if direct else None
         def started(node, cancel):
             if self.cancel is cancel and self.ping_sub is self.sub and node['id'] in self.ping_jobs:
                 self.result(node)
         def check(node, cancel):
             GLib.idle_add(started, node, cancel)
-            return probe(node, cancel, direct=direct, interface=interface)
+            return probe(node, cancel, direct=direct, interface=interface, router=router)
         def completed(future, node):
             if not future.cancelled():
                 GLib.idle_add(self.ping_done, node, future)
@@ -1523,7 +1524,7 @@ class Window(Gtk.ApplicationWindow):
         self.next_primary = time.monotonic() + 180
         index, node = primary
         proc = session.proc
-        self.primary_pending = self.probes.submit(probe, node, direct=True)
+        self.primary_pending = self.probes.submit(probe, node, direct=True, router=session.router)
 
         def ready(future):
             self.primary_pending = None
@@ -1708,8 +1709,9 @@ class Window(Gtk.ApplicationWindow):
                 self.notify_connection(tr('Подписка обновлена · Серверов: {}', len(sub['nodes'])), 'notify_updates')
             if self.sub is sub:
                 self.summary.set_text(tr('Подписка обновлена · Серверов: {}', len(sub['nodes'])))
+        router = self.session.router if self.session else None
         self.job(tr('Обновление подписки…') if previous else tr('Добавление подписки…'),
-                 lambda: download(url or previous['url'], previous), done, subscription=True)
+                 lambda: download(url or previous['url'], previous, router), done, subscription=True)
 
     def dialog(self, title, action, content, accept):
         body = box()

@@ -252,6 +252,7 @@ class Router:
         self.channel, child = socket.socketpair()
         self.channel.settimeout(14)
         self.monitor_lock = threading.Lock()
+        self.provider_names = {}
         self.monitor, monitor_child = socket.socketpair()
         self.monitor.settimeout(4)
         with child, monitor_child:
@@ -305,6 +306,24 @@ class Router:
             if not line.endswith(b'\n'):
                 raise Problem(tr('Не удалось получить статистику маршрутизатора.'))
             return json.loads(line)
+
+    def set_provider(self, owner, names):
+        # Probes can overlap with a switch or share a hostname with the main relay.
+        with self.monitor_lock:
+            updated = self.provider_names.copy()
+            if names:
+                updated[owner] = frozenset(names)
+            else:
+                updated.pop(owner, None)
+            hosts = set().union(*updated.values())
+            if hosts != set().union(*self.provider_names.values()):
+                data = b'providers ' + json.dumps(sorted(hosts)).encode() + b'\n'
+                if len(data) >= 4 * 1024 * 1024:
+                    raise Problem(tr('Слишком много правил.'))
+                self.monitor.sendall(data)
+                if self.samples.readline(16) != b'ok\n':
+                    raise Problem(tr('Маршрутизатор отклонил изменения.'))
+            self.provider_names = updated
 
     def set_policy(self, request):
         data = b'policy ' + json.dumps(request, ensure_ascii=False).encode() + b'\n'

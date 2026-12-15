@@ -12,6 +12,35 @@ import (
 	"github.com/sagernet/sing-box/common/process"
 )
 
+// DNS bootstrap is independent of route generations. Publish whole sets;
+// never send the provider list to the journal or mutate a map after publication.
+var providers atomic.Value
+
+func SetProviders(names []string) bool {
+	current := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name == "" || len(name) > 253 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-.") != "" {
+			return false
+		}
+		if _, err := netip.ParseAddr(name); err == nil {
+			return false
+		}
+		for _, label := range strings.Split(name, ".") {
+			if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return false
+			}
+		}
+		current[name] = true
+	}
+	providers.Store(current)
+	return true
+}
+
+func ProviderName(host string) bool {
+	current, _ := providers.Load().(map[string]bool)
+	return current[strings.TrimSuffix(strings.ToLower(host), ".")]
+}
+
 // Only the ordered user suffix changes. Sniffing, DNS interception and
 // protection stay ahead of it. One atomic publication for both matchers.
 type Generation struct {

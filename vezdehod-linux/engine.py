@@ -9,6 +9,7 @@ import struct
 import subprocess
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from profiles import PROTOCOLS, NetworkError, Problem, best_node, fetch
@@ -61,6 +62,45 @@ def proxy_options(port, password):
     if password:
         opts += f'proxy-user = "vpn:{password}"\n'
     return opts
+
+
+def provider_domains(node):
+    # Only actual dial targets, never TLS SNI, HTTP Host or subscription URLs.
+    names = set()
+    for out in node.get('config', {}).get('outbounds', []):
+        if out.get('protocol') not in PROTOCOLS:
+            continue
+        settings = out.get('settings', {})
+        if out['protocol'] == 'wireguard':
+            addresses = (peer.get('endpoint', '').rpartition(':')[0] for peer in settings.get('peers', []))
+        else:
+            servers = settings.get('vnext') or settings.get('servers') or [settings]
+            addresses = (server.get('address') or server.get('server') or '' for server in servers)
+        for host in addresses:
+            host = host.strip().rstrip('.')
+            if not host or any(c in host for c in '/#:?@*[]'):
+                continue
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                try:
+                    names.add(routes.domain(host))
+                except ValueError:
+                    continue
+    return names
+
+
+@contextmanager
+def temporary_provider(router, node):
+    names = provider_domains(node) if router else set()
+    owner = object()
+    if names:
+        router.set_provider(owner, names)
+    try:
+        yield
+    finally:
+        if names:
+            router.set_provider(owner, set())
 
 
 def provider_runtime(node, prefs, interface, port, password, relay, token):
@@ -409,6 +449,8 @@ class Session:
             inbound['protocol'] = 'http'
             inbound['settings'] = {'accounts': inbound['settings']['accounts']}
         configure = tun and self.tun_fd is None
+        if tun and self.router:
+            self.router.set_provider('vpn', provider_domains(node))
         self.proc = start_xray(profile)
         deadline = time.monotonic() + 6
         while True:
@@ -425,7 +467,10 @@ class Session:
                 time.sleep(.03)
         if mode == 'refresh':
             return f'http://vpn:{password}@127.0.0.1:{port}'
-        delay = measure(port, password, cancel)
+        # A retained TUN already owns system DNS. Rebuild its router and
+        # publish the provider names before the first post-recovery probe.
+        if not tun or configure:
+            delay = measure(port, password, cancel)
         if tun:
             self.start_rule_servers(targets, prefs)
         if configure:
@@ -441,7 +486,12 @@ class Session:
             self.revision = 0
             self.route_history = {0: (self.hit_map, details, copy.deepcopy(policy.get('items', [])))}
             self.router = tunnel.Router(self.tun_fd, config_box, filter_rules, prefs.get('manual_filters'))
+            self.router.set_provider('vpn', provider_domains(node))
+            for tag in self.extra_procs:
+                self.router.set_provider(tag, provider_domains(prefs['rule_nodes'][tag.removeprefix('server-')]))
             self.stats = self.router.report()
+        if tun and not configure:
+            delay = measure(port, password, cancel)
         if configure:
             capture6 = policy.get('strict') or prefs.get('ipv6') in ('vpn', 'block')
             full = prefs.get('kill') == 'full'
@@ -500,6 +550,8 @@ class Session:
             try:
                 password = secrets.token_hex(16)
                 profile = provider_runtime(node, prefs, self.interface, probe_port, password, relay, token)
+                if self.router:
+                    self.router.set_provider(tag, provider_domains(node))
                 proc = self.extra_procs[tag] = start_xray(profile)
                 if verify:
                     deadline = time.monotonic() + 6
@@ -514,6 +566,8 @@ class Session:
                     measure(probe_port, password)
             except (Problem, OSError, subprocess.SubprocessError):
                 stop_xray(self.extra_procs.pop(tag, None))
+                if self.router:
+                    self.router.set_provider(tag, set())
                 if verify:
                     raise
 
@@ -549,6 +603,7 @@ class Session:
         for tag in tags:
             stop_xray(self.extra_procs.pop(tag, None))
             self.extra_relays.pop(tag, None)
+            self.router.set_provider(tag, set())
 
     def checked(self, delay, error):
         self.last_error = error
@@ -595,7 +650,7 @@ class Session:
     def switch(self, node, previous, mode, prefs, verified=False):
         if not verified:
             try:
-                probe(node, direct=mode == 'tun')
+                probe(node, direct=mode == 'tun', router=self.router)
             except (Problem, OSError, subprocess.SubprocessError) as error:
                 raise Problem(tr('Новый сервер не ответил. Текущее подключение сохранено.')) from error
         keep = mode == 'tun' and self.router is not None and self.router.proc.poll() is None
@@ -652,19 +707,20 @@ class Session:
             self.helper = None
 
 
-def probe(node, cancel=None, direct=False, interface=None):
+def probe(node, cancel=None, direct=False, interface=None, router=None):
     session = Session()
     try:
         if cancel and cancel.is_set():
             raise Problem(tr('Проверка остановлена'))
         if direct and not interface:
             interface = tunnel.uplink()
-        return session.start(node, cancel=cancel, interface=interface)
+        with temporary_provider(router, node):
+            return session.start(node, cancel=cancel, interface=interface)
     finally:
         session.stop()
 
 
-def download(url, previous):
+def download(url, previous, router=None):
     try:
         sub = fetch(url, previous)
     except NetworkError:
@@ -675,8 +731,10 @@ def download(url, previous):
             raise
         session = Session()
         try:
-            proxy = session.start(best_node(working), 'refresh')
-            sub = fetch(url, previous, proxy)
+            node = best_node(working)
+            with temporary_provider(router, node):
+                proxy = session.start(node, 'refresh')
+                sub = fetch(url, previous, proxy)
         finally:
             session.stop()
     if previous:

@@ -72,6 +72,14 @@ class DirectTCP(socketserver.BaseRequestHandler):
 class DirectDNS(socketserver.BaseRequestHandler):
     def handle(self):
         data, sock = self.request
+        # Go's system resolver may append an EDNS record after the question.
+        end = data.index(b'\0', 12) + 5
+        data = data[:end]
+        if data[12:end-4] in (b'\x05relay\x04test\0', b'\x05spare\x04test\0', b'\x06pinned\x04test\0', b'\x05trial\x04test\0'):
+            reply = (dns_reply(data, '127.0.0.1') if data[-4:-2] == b'\0\1' else
+                     data[:2] + bytes.fromhex('81800001000000000000') + data[12:])
+            sock.sendto(reply, self.client_address)
+            return
         selected = data[12:].startswith(b'\x08selected\x04test\x00')
         address = HOST if selected or data[12:].startswith(b'\x08resolver\x04test\x00') else '192.0.2.10'
         if data[-4:-2] == b'\x00A':  # HTTPS RR with both IPv4 and IPv6 hints.
@@ -174,7 +182,8 @@ def direct():
 
 
 def dns_query(host, qtype=1):
-    request = bytes.fromhex('aa0101000001000000000000') + bytes([len(host)]) + host.encode()
+    request = bytes.fromhex('aa0101000001000000000000')
+    request += b''.join(bytes([len(part)]) + part.encode() for part in host.split('.'))
     request += bytes.fromhex('047465737400') + qtype.to_bytes(2, 'big') + b'\0\1'
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(8)
@@ -453,10 +462,12 @@ def stalled_provider(session, port):
         previous = source_ports()
         stream(bad)
         source, = source_ports() - previous
+        # Drop on receipt: an output-hook drop can report a local send error
+        # instead of simulating transmitted bytes that never receive an ACK.
         table = 'next_test_loss'
         rules = f'''add table ip {table}
-add chain ip {table} output {{ type filter hook output priority 0; }}
-add rule ip {table} output oifname "lo" tcp sport {source} tcp dport {port} drop
+add chain ip {table} input {{ type filter hook input priority 0; }}
+add rule ip {table} input iifname "lo" tcp sport {source} tcp dport {port} drop
 '''
         subprocess.run(['nft', '-f', '-'], input=rules, text=True, timeout=4, check=True)
         try:
@@ -468,7 +479,8 @@ add rule ip {table} output oifname "lo" tcp sport {source} tcp dport {port} drop
             except ConnectionResetError:
                 pass
             except TimeoutError:
-                raise AssertionError('Unacknowledged provider data still blocked the app after 26 s') from None
+                state = 'still open' if source in source_ports() else 'closed'
+                raise AssertionError(f'App still blocked after 26 s; provider socket {state}') from None
             elapsed = time.monotonic() - start
             assert 17 < elapsed < 26, elapsed
             healthy.sendall(b'intact')
@@ -477,6 +489,72 @@ add rule ip {table} output oifname "lo" tcp sport {source} tcp dport {port} drop
             print(f'Provider loss: stalled stream released in {elapsed:.1f} s, idle sibling and both cores survived')
         finally:
             subprocess.run(['nft', 'delete', 'table', 'ip', table], check=True, timeout=4)
+
+
+def cold_provider_dns(port):
+    # No systemd-resolved or cached address. The real Xray dialer must be
+    # able to resolve its own server after the TUN has captured DNS.
+    def node(name):
+        return {'id': name, 'config': {'outbounds': [{'tag': 'vpn', 'protocol': 'socks', 'settings': {
+            'servers': [{'address': name + '.test', 'port': port}]}}]}}
+    for enabled, strict, protected_dns in [(False, False, False), (True, False, False), (True, False, True), (True, True, False)]:
+        default = 'direct' if protected_dns or strict else 'vpn'
+        rules = [routes.item('process', Path(sys.executable).resolve().name, 'vpn')] if protected_dns else []
+        policy = dict(enabled=enabled, default=default, strict=strict, vpn_dns=protected_dns, items=rules)
+        prefs = dict(policy=policy, dns_protocol='udp', dns_local=HOST, ipv6='block')
+        session = engine.Session()
+        try:
+            session.start(node('relay'), 'tun', prefs=prefs)
+            router = session.router
+            echo()
+            dns('child.relay', '192.0.2.9')
+            if protected_dns:
+                direct()  # Split routing must not force a direct app through the VPN.
+            dns('trial', '192.0.2.9')
+            def failed_probe(*_):
+                dns('trial', '127.0.0.1')
+                raise engine.Problem('unavailable')
+            with patch.object(engine, 'measure', side_effect=failed_probe):
+                try:
+                    session.switch(node('trial'), node('relay'), 'tun', prefs)
+                except engine.Problem:
+                    pass
+                else:
+                    raise AssertionError('Failed candidate was accepted')
+            assert session.node_id == 'relay' and router is session.router
+            dns('trial', '192.0.2.9')
+            dns('unrelated', '192.0.2.9')
+            router.clear_dns()
+            echo()
+            # The replacement profile was not known at connection time.
+            session.switch(node('spare'), node('relay'), 'tun', prefs)
+            assert router is session.router
+            echo()
+            dns('relay', '192.0.2.9')
+            if enabled:
+                pinned = dict(routes.item('ip', HOST, 'vpn'), server='pinned')
+                session.apply_routes(dict(prefs, policy=dict(policy, items=[pinned]), rule_nodes={'pinned': node('pinned')}))
+                router.clear_dns()
+                echo()
+                session.apply_routes(prefs)
+                dns('pinned', '192.0.2.9')
+            if strict:
+                session.close_router()
+                def recovered_probe(*_):
+                    assert session.router is not None
+                    dns('relay', '127.0.0.1')
+                    return 50
+                with patch.object(engine, 'measure', side_effect=recovered_probe):
+                    session.restore(node('relay'), prefs)
+                echo()
+                with patch.object(engine, 'measure', side_effect=[engine.Problem('offline'), 50]):
+                    active, _ = session.restore(node('relay'), prefs, node('spare'))
+                assert active['id'] == 'spare'
+                echo()
+                dns('relay', '192.0.2.9')
+            print('Cold provider DNS: VPN echo, protected site and subdomain, switch; strict:', strict, 'rules:', enabled)
+        finally:
+            session.stop()
 
 
 def scenarios(port, udp):
@@ -493,6 +571,8 @@ def scenarios(port, udp):
     with patch.object(engine, 'measure', return_value=50), patch.object(engine, 'acquire_tun', acquire_tun), \
          patch.object(engine.tunnel, 'system_dns', return_value=[]), \
          patch.object(engine, 'bind_outbounds', side_effect=lambda cfg, _: bind(cfg, 'lo')):
+        cold_provider_dns(port)
+        udp.fail_once = True
         try:
             prefs = {'policy': split, 'kill': 'protected', 'dns_protocol': 'udp', 'dns_local': HOST}
             session.start(node, 'tun', prefs=prefs)
@@ -664,7 +744,9 @@ def scenarios(port, udp):
             answer = dns_query('direct', 65)
             assert socket.inet_aton('192.0.2.10') in answer
             assert socket.inet_pton(socket.AF_INET6, '2001:db8::8') not in answer
+            session.router.set_provider('fixture', {'blocked.test'})
             assert dns_query('blocked')[3] & 15 == 5
+            session.router.set_provider('fixture', set())
             assert session.router.filter_log() == []
             session.router.set_filter_logging(True)
             assert dns_query('blocked')[3] & 15 == 5
@@ -721,6 +803,11 @@ def scenarios(port, udp):
 def isolated_main():
     if not system_isolated():
         raise RuntimeError('Refusing to configure anything outside fresh namespaces')
+    # Mount only in the verified private mount namespace, never on the desktop.
+    with tempfile.NamedTemporaryFile(mode='w') as resolver:
+        resolver.write('nameserver 1.1.1.1\noptions attempts:1 timeout:2\n')
+        resolver.flush()
+        subprocess.run(['mount', '--bind', resolver.name, str(Path('/etc/resolv.conf').resolve())], check=True)
     ip('link', 'set', 'lo', 'up')
     with child(['unshare', '--net', sys.executable, __file__, 'peer'], stdin=subprocess.PIPE,
                stdout=subprocess.PIPE, text=True) as peer:
@@ -764,5 +851,5 @@ if __name__ == '__main__':
     elif len(sys.argv) == 1:
         os.chdir(Path(__file__).resolve().parent)
         env = dict(os.environ, HOST_NET_NS=ns('net'), HOST_MNT_NS=ns('mnt'))
-        subprocess.run(['unshare', '-Urnm', 'sh', '-ec', 'mount -t sysfs sysfs /sys; exec "$@"', 'sh',
+        subprocess.run(['unshare', '-Urnmpf', '--mount-proc', 'sh', '-ec', 'mount --make-rprivate /; mount -t sysfs sysfs /sys; exec "$@"', 'sh',
                         sys.executable, __file__, 'isolated'], check=True, timeout=125, env=env)
