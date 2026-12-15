@@ -26,18 +26,43 @@ DNS_PAIRS = (LINK_RESOLVERS[:2], ('1.1.1.1', '1.0.0.1'), ('9.9.9.9', '149.112.11
 CODEX_SERVICE = 'ChatGPT / Codex'
 CODEX_EDITOR = CODEX_SERVICE + ' · VS Code'
 CODEX_DOMAINS = ('chatgpt.com', 'openai.com')
-GEMINI_PRESET = 'Gemini / Google AI Studio · Chrome'
+GEMINI_PRESET = 'Gemini · Минимальный'
+GEMINI_EXTENDED = 'Gemini · Расширенный'
+GOOGLE_PRESET = 'Google · Основные сервисы'
 GEMINI_DOMAINS = {
     'suffix': ('gemini.google.com', 'aistudio.google.com', 'ai.google.dev'),
     'domain': ('gemini.gstatic.com', 'www.gstatic.com', 'fonts.gstatic.com', 'lh3.googleusercontent.com',
                'ogads-pa.clients6.google.com', 'waa-pa.clients6.google.com', 'play.google.com',
                'generativelanguage.googleapis.com'),
 }
+BROWSER_PRESETS = {
+    GEMINI_PRESET: GEMINI_DOMAINS,
+    GEMINI_EXTENDED: {
+        'suffix': (*GEMINI_DOMAINS['suffix'], 'accounts.google.com', 'clients6.google.com'),
+        'domain': (*(host for host in GEMINI_DOMAINS['domain'] if not host.endswith('.clients6.google.com')),
+                   'www.google.com', 'myaccount.google.com', 'apis.google.com', 'accounts.gstatic.com',
+                   'ssl.gstatic.com', 'fonts.googleapis.com', 'oauth2.googleapis.com',
+                   'identitytoolkit.googleapis.com', 'people.googleapis.com', 'aiplatform.googleapis.com',
+                   'clients1.google.com', 'clients2.google.com', 'clients3.google.com', 'clients4.google.com',
+                   'clients5.google.com', 'bard.google.com', 'www.recaptcha.net'),
+    },
+    GOOGLE_PRESET: {
+        'suffix': ('google.com', 'google.ru', 'googleapis.com', 'gstatic.com', 'googleusercontent.com',
+                   'google.dev', 'google.ai', 'gmail.com', 'googlemail.com', 'google.co.uk', 'google.de',
+                   'google.fr', 'deepmind.com', 'deepmind.google', 'gvt1.com',
+                   'gvt2.com', 'gvt3.com', '1e100.net', 'recaptcha.net'),
+    },
+    'YouTube': {
+        'suffix': ('youtube.com', 'youtu.be', 'youtube-nocookie.com', 'googlevideo.com', 'ytimg.com',
+                   'ggpht.com', 'youtubei.googleapis.com', 'youtube.googleapis.com', 'youtubeeducation.com',
+                   'youtubekids.com', 'yt.be'),
+        'domain': ('yt3.googleusercontent.com', 'youtubeembeddedplayer.googleapis.com'),
+    },
+}
 PRESETS = {
     CODEX_SERVICE: ('codex', 'chatgpt.com openai.com oaistatic.com oaiusercontent.com oaistatsig.com'),
     'Claude': ('claude', 'claude.ai claude.com anthropic.com claudeusercontent.com'),
     'Telegram': ('Telegram telegram-desktop', 'telegram.org t.me telegram.me tdesktop.com telegra.ph telegram-cdn.org'),
-    'YouTube': ('', 'youtube.com youtu.be youtube-nocookie.com googlevideo.com ytimg.com ggpht.com youtubei.googleapis.com youtube.googleapis.com'),
     'Discord': ('Discord', 'discord.com discord.gg discordapp.com discordapp.net discord.media discordcdn.com'),
     'PrivateEmail': ('', 'privateemail.com spaceship-cdn.com'),
     'Brave': ('brave brave-browser', ''), 'VS Code': ('code', ''),
@@ -263,6 +288,99 @@ def mixed(rule):
             rule['default_server'] = rule.pop('server')
         rule.update(target='mixed')
         rule.setdefault('items', [])
+
+
+def preset_parent(items, process):
+    if process is None:
+        return len(items) - 1 if items and items[-1]['kind'] == 'any' else len(items)
+    matches = [i for i, rule in enumerate(items) if process_matches(rule, process)]
+    if not matches and process and '/' not in process:
+        paths = [i for i, rule in enumerate(items) if rule['kind'] == 'process' and any(
+            Path(value).name == process for value in (rule['value'], *rule.get('aliases', [])))]
+        if paths:
+            return paths[0] if len(paths) == 1 else None
+    return next((i for i in matches if items[i]['on']), matches[0] if matches else len(items))
+
+
+def preset_draft(policy, preset, process, target, server=None, name=None, group=None):
+    """Append only uncovered conditions. Never change an existing condition or its priority."""
+    if policy.get('strict') and target == 'direct':
+        raise ValueError(tr('Строгий режим не разрешает прямой маршрут.'))
+    items = policy['items'].copy()
+    index = preset_parent(items, process)
+    if index is None:
+        raise ValueError(tr('Несколько путей. Выбери конкретное приложение.'))
+    if index == len(items):
+        items.append(any_application() if process is None else item('process', process, policy['default']))
+    else:
+        items[index] = copy.deepcopy(items[index])
+    parent = items[index]
+    if not parent['on']:
+        raise ValueError(tr('Включи правило или выбери другое.'))
+    if parent['target'] != 'mixed' and parent.get('items'):
+        raise ValueError(tr('Сначала верни смешанный режим: у приложения есть сохранённые условия.'))
+    mixed(parent)
+    children = parent['items']
+    pos = len(children) if group is None else group
+    if group is None:
+        dest = named_group(tr(preset) if name is None else name, target, server,
+                           'vz-globe-symbolic' if preset == GOOGLE_PRESET else 'vz-layers-symbolic')
+    else:
+        dest = children[group]
+        if dest['kind'] != 'group' or not dest['on'] or (dest['target'], dest.get('server')) != (target, server):
+            raise ValueError(tr('Выбери группу с таким же маршрутом или создай новую.'))
+
+    # Earlier global rules can take precedence. A mixed process already owns
+    # its fallback, so later top-level rules do not affect that process.
+    existing = []
+    for i, rule in enumerate(items[:index + 1]):
+        if i != index and (rule['kind'] != 'any' or not rule['on']):
+            continue
+        for path, leaf in leaves(rule['items'], disabled=True):
+            if leaf['kind'] not in ('domain', 'suffix'):
+                continue
+            outer = rule['items'][path[0]]
+            enabled = outer['on'] and leaf['on']
+            title = '№' + str(i + 1)
+            if len(path) == 2:
+                title += ' · ' + outer['value']
+            if enabled:
+                route = 'vpn' if policy.get('strict') and leaf['target'] == 'direct' else leaf['target']
+                title += ' · ' + tr(TARGETS[route])
+            existing.append((leaf, enabled, title, i == index and path[0] > pos))
+
+    rows = []
+    for kind, values in BROWSER_PRESETS[preset].items():
+        for host in values:
+            add, note, pinned = True, '', None
+            for leaf, enabled, title, later in existing:
+                value = leaf['value']
+                equal = (kind, host) == (leaf['kind'], value)
+                if not enabled:
+                    if equal:
+                        add, note, pinned = False, tr('Выключено · {}', title), None
+                        break
+                    continue
+                if equal or leaf['kind'] == 'suffix' and (host == value or host.endswith('.' + value)):
+                    add, note, pinned = False, title, leaf.get('server')
+                    break
+                if kind == 'suffix' and (host == value or value.endswith('.' + host)):
+                    if later:
+                        add, note, pinned = False, tr('Перекроет {}', value) + ' · ' + title, leaf.get('server')
+                        break
+                    if not note:
+                        note = tr('Сохранится исключение: {}', value) + ' · ' + title
+                        pinned = leaf.get('server')
+            rows.append(dict(kind=kind, value=host, add=add, note=note, server=pinned))
+            if add:
+                dest['items'].append(item(kind, host, target))
+    if not any(row['add'] for row in rows):
+        return policy['items'], index, None, rows
+    if group is None:
+        if any(c['kind'] == 'group' and c['value'].casefold() == dest['value'].casefold() for c in children):
+            raise ValueError(tr('Группа уже есть. Выбери её или измени название.'))
+        children.append(dest)
+    return items, index, pos, rows
 
 
 def plan(policy, row, kind, value, target, server=None, parent=None, group=None):

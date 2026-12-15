@@ -304,6 +304,20 @@ def live_routes(session, prefs, node):
     assert not session.extra_procs and not session.extra_relays
     dns('selected', '192.0.2.9')
     assert browser_route('selected.test') == b'vpn' and router.journal()[0]['route'] == 'vpn'
+    # Different TLS names share one IP. Saving a preset must not route all of it.
+    policy = prefs['policy']
+    for preset, through in [(routes.GEMINI_PRESET, 'gemini.google.com'),
+                            (routes.GEMINI_EXTENDED, 'accounts.google.com'),
+                            (routes.GOOGLE_PRESET, 'mail.google.com'), ('YouTube', 'r.googlevideo.com')]:
+        assert browser_route(through) == b'direct'
+        items, _, _, _ = routes.preset_draft(policy, preset, browser['value'], 'vpn')
+        policy = dict(policy, items=items)
+        session.apply_routes(dict(prefs, policy=policy))
+        assert browser_route(through) == b'vpn'
+        assert browser_route('unrelated.test') == b'direct'
+    session.apply_routes(prefs)
+    assert browser_route('accounts.google.com') == b'direct'
+    print('Browser presets: all four additions and rollback, same IP, other sites unaffected')
     with socket.socket(type=socket.SOCK_DGRAM) as udp:
         udp.settimeout(3)
         udp.connect((HOST, PORT))

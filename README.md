@@ -5,9 +5,9 @@
 
   [![Linux CI](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blackmamba161/vezdehod-next/actions/workflows/ci.yml)
 
-  **0.3.18~next15** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
+  **0.3.18~next16** · **Linux amd64** · **Xray-core 26.11.9 / sing-box 1.12.25**
 
-  **[Download DEB for Ubuntu 26.04 (amd64)](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next15/vezdehod-next_0.3.18-next15_amd64.deb)** · [SHA-256](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next15/vezdehod-next_0.3.18-next15_amd64.deb.sha256) · [Releases](https://github.com/blackmamba161/vezdehod-next/releases)
+  **[Download next16 DEB for Ubuntu 26.04 (amd64)](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next16/vezdehod-next_0.3.18-next16_amd64.deb)** · [SHA-256](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next16/vezdehod-next_0.3.18-next16_amd64.deb.sha256) · [Releases](https://github.com/blackmamba161/vezdehod-next/releases)
 
   [Install](#install) · [Build from source](#build-from-source) · [Русская инструкция](vezdehod-linux/README.md)
 </div>
@@ -17,6 +17,8 @@
 [Change a route](#change-a-route-from-the-journal) · [Check a site’s route](#check-a-live-route) · [Find Codex traffic](#codex-in-vs-code) · [Block a process](#temporary-process-blocks) · [Settings gallery](#settings)
 
 *Screenshots use a demo subscription, sample addresses and simulated traffic. Bring your own VPN subscription.*
+
+**next16:** [Four browser presets](#browser-presets) let you preview overlaps, choose a group and assign a VPN server without replacing existing rules.
 
 **next15 fixes a DNS loop when connecting to a VPN server by hostname.** If the server probe worked but the HTTPS check timed out after starting TUN, upgrade and restart the client from the tray. No DNS cache flush, direct website rules or changes to DNS over VPN are required.
 
@@ -72,11 +74,11 @@ Changing a route does not remove a filter or override strict mode. Reconnect aft
 
 Use **Ubuntu 26.04 amd64** with GTK 4.16 or later. System VPN mode also needs a local desktop session, NetworkManager, systemd-resolved, polkit and `/dev/net/tun`. Run the app as your regular user.
 
-1. Download the [DEB](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next15/vezdehod-next_0.3.18-next15_amd64.deb) and [SHA-256 file](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next15/vezdehod-next_0.3.18-next15_amd64.deb.sha256) from [GitHub Releases](https://github.com/blackmamba161/vezdehod-next/releases/tag/v0.3.18-next15) into the same folder. No GitHub sign-in is needed. The source archives are not installers.
+1. Download the published [next16 DEB](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next16/vezdehod-next_0.3.18-next16_amd64.deb) and [SHA-256 file](https://github.com/blackmamba161/vezdehod-next/releases/download/v0.3.18-next16/vezdehod-next_0.3.18-next16_amd64.deb.sha256) from [GitHub Releases](https://github.com/blackmamba161/vezdehod-next/releases/tag/v0.3.18-next16) into the same folder. No GitHub sign-in is needed. The source archives are not installers.
 2. In that folder, run the following command. Installation starts only if the checksum matches.
 
    ```sh
-   sha256sum -c vezdehod-next_0.3.18-next15_amd64.deb.sha256 && sudo apt install ./vezdehod-next_0.3.18-next15_amd64.deb
+   sha256sum -c vezdehod-next_0.3.18-next16_amd64.deb.sha256 && sudo apt install ./vezdehod-next_0.3.18-next16_amd64.deb
    ```
 
 3. **Upgrading?** When you can briefly disconnect, choose **Quit** from the tray and relaunch the client. Closing the window normally just hides it. An already running instance keeps the old code until restarted.
@@ -132,9 +134,22 @@ Use **From running and installed apps…** to select a process, or enter its exe
 
 A **Via VPN** rule can select a dedicated server in TUN mode. Up to four separate rule servers can run in one session. If the assigned profile is missing or its transport stops, matching traffic is not silently retried through the default server or direct route. Standalone SOCKS5 does not support dedicated rule servers.
 
-### Gemini and Google AI Studio in Chrome
+### Browser presets
 
-Choose **Rules → Presets → Gemini / Google AI Studio · Chrome**, select a route and click **Add**. The preset adds up to 11 conditions to Chrome only: Gemini, AI Studio and the developer site include subdomains; the other eight entries are exact hosts. Existing entries keep their routes. If Chrome already has a whole-app rule, enable it and choose **Mixed** first.
+Open **Rules → Presets**. Select a browser, a saved executable or **Other app…** for a name or absolute path. **Any app** adds global conditions after higher-priority rules. Presets are opt-in. Nothing is added on upgrade.
+
+| Preset | Conditions | Scope |
+| --- | ---: | --- |
+| Gemini · Minimal | 11 | Gemini and AI Studio, without a broad Google sign-in or Search rule. |
+| Gemini · Extended | 28 | Adds sign-in, client services and APIs. Shared hosts can also affect Search. |
+| Google · Core services | 19 | Search, Gmail, Drive, Maps and shared APIs. Not a complete list of all Google properties. |
+| YouTube | 13 | Video, music, embeds, images and YouTube APIs. |
+
+Create a named group and select VPN, direct or block. In TUN mode you can also choose a dedicated VPN server. An existing group keeps its own route and server. A whole-app rule becomes mixed, retaining its original route for other sites. If the app has inactive conditions, restore Mixed mode explicitly first.
+
+![Extended Gemini for Chrome: one direct rule skipped and an existing Paris sign-in exception preserved](docs/screenshots/presets.png)
+
+**Read the preview:** `+` adds a condition, `−` skips it. A leading `*.` includes the domain itself and its subdomains. Here `www.google.com` stays direct and the exact `accounts.google.com` keeps its Paris server. Review those exceptions if you want the same exit for sign-in and Gemini. Earlier rules and filters still apply. The preset cannot guarantee service availability or account region.
 
 ## Ads and trackers
 
@@ -247,7 +262,7 @@ dbus-run-session -- xvfb-run -a /usr/bin/python3 -B -m unittest -v
 sh build.sh
 ```
 
-The local build writes the DEB to the repository root, using the Debian version string in the filename. From that directory, run `sudo apt install './vezdehod-next_0.3.18~next15_amd64.deb'`, then follow [Install](#install) from step 3. The release checksum applies only to the published binary.
+The local build writes the DEB to the repository root, using the Debian version string in the filename. From that directory, run `sudo apt install './vezdehod-next_0.3.18~next16_amd64.deb'`, then follow [Install](#install) from step 3. The release checksum applies only to the published binary.
 
 The build verifies both binaries, the sing-box source archive and routing data against pinned SHA-256 values. It does not rebuild the cores. See the [Xray build script](vezdehod-linux/core/rebuild.sh) and the [sing-box build script](vezdehod-linux/core/nextbox/build.sh). The reference toolchain is Go 1.27.5.
 

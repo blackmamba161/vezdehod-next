@@ -343,3 +343,118 @@ class JournalRouting(unittest.TestCase):
         policy['items'] = [dict(routes.item('process', 'chrome', 'direct'), default='vpn', default_server='old', items=[leaf])]
         items, _, _ = routes.plan(policy, self.row, 'process', 'chrome', 'mixed')
         self.assertEqual(routes.lookup(items, 'other.test', 'chrome')[1], dict(target='vpn', server='old'))
+
+
+class BrowserPresets(unittest.TestCase):
+    def setUp(self):
+        self.policy = dict(enabled=True, default='direct', items=[])
+
+    def draft(self, name, process='chrome', target='vpn', **options):
+        return routes.preset_draft(self.policy, name, process, target, **options)
+
+    def test_scopes_and_idempotence(self):
+        for name, match, miss in [
+                (routes.GEMINI_PRESET, 'aistudio.google.com', 'accounts.google.com'),
+                (routes.GEMINI_EXTENDED, 'accounts.google.com', 'mail.google.com'),
+                (routes.GOOGLE_PRESET, 'drive.google.com', 'unrelated.appspot.com'),
+                ('YouTube', 'rr1.googlevideo.com', 'drive.google.com')]:
+            with self.subTest(name=name):
+                self.policy['items'] = []
+                items, app, group, rows = self.draft(name, 'firefox', server='west')
+                self.assertEqual(self.policy['items'], [])
+                self.assertEqual((app, group), (0, 0))
+                self.assertEqual(items[0]['items'][0]['kind'], 'group')
+                self.assertEqual(routes.lookup(items, match, 'firefox')[1]['server'], 'west')
+                self.assertEqual(routes.lookup(items, miss, 'firefox')[1]['target'], 'direct')
+                self.assertIsNone(routes.preview(items, match, 'chrome'))
+                self.assertTrue(all(r['add'] for r in rows))
+                for host in ('doubleclick.net', 'googlesyndication.com', 'google-analytics.com', 'tracker.firebaseio.com'):
+                    self.assertEqual(routes.lookup(items, host, 'firefox')[1]['target'], 'direct')
+                self.policy['items'] = items
+                unchanged, _, _, again = self.draft(name, 'firefox', 'block')
+                self.assertEqual(unchanged, items)
+                self.assertFalse(any(row['add'] for row in again))
+
+    def test_extend_minimal_and_preserve_aliases_and_fallback(self):
+        import tunnel
+        whole = dict(routes.item('process', 'browser', 'vpn'), aliases=['chrome'], server='original')
+        self.policy['items'] = [whole]
+        items, _, _, rows = self.draft(routes.GEMINI_PRESET, server='ai')
+        self.assertEqual(len(rows), 11)
+        self.assertEqual(items[0]['aliases'], ['chrome'])
+        self.assertNotIn('items', whole)
+        self.assertEqual(routes.lookup(items, 'other.test', 'chrome')[1]['server'], 'original')
+        self.policy['items'] = items
+        draft, _, _, rows = self.draft(routes.GEMINI_EXTENDED, group=0, server='ai')
+        previous = items[0]['items'][0]['items']
+        updated = draft[0]['items'][0]['items']
+        self.assertEqual(updated[:11], previous)
+        self.assertEqual(len(updated), 11 + sum(row['add'] for row in rows))
+        self.assertEqual(len(updated), len({(r['kind'], r['value']) for r in updated}))
+        for entry in previous:
+            self.assertEqual(routes.lookup(draft, entry['value'], 'chrome')[1]['server'], 'ai')
+        for host in ('signaler-pa.clients6.google.com', 'www.google.com', 'oauth2.googleapis.com'):
+            self.assertEqual(routes.lookup(draft, host, 'chrome')[1]['server'], 'ai')
+        self.assertEqual(len(draft[0]['items']), 1)
+        self.assertEqual(routes.lookup(draft, 'clients2.google.com', 'browser')[1]['server'], 'ai')
+        self.assertEqual(routes.lookup(draft, 'mail.google.com', 'chrome')[1]['server'], 'original')
+        tags = [t for _, t in tunnel.conditions(draft)]
+        self.assertEqual(tags[-1], 'server-original')
+        self.assertTrue(all(t == 'server-ai' for t in tags[:-1]))
+
+    def test_intersections_preserve_priorities_and_disabled_entries(self):
+        early = routes.any_application([routes.item('suffix', 'gstatic.com', 'block')])
+        app = routes.item('process', 'chrome', 'mixed')
+        saved = routes.named_group('Private', 'direct')
+        saved['items'] = [routes.item('domain', 'accounts.google.com', 'direct')]
+        app['items'] = [saved, routes.item('suffix', 'google.ru', 'direct', False)]
+        self.policy['items'] = [early, app]
+        items, _, _, rows = self.draft(routes.GOOGLE_PRESET)
+        entries = {row['value']: row for row in rows}
+        self.assertFalse(entries['gstatic.com']['add'])
+        self.assertFalse(entries['google.ru']['add'])
+        self.assertTrue(entries['google.com']['note'])
+        self.assertEqual(routes.lookup(items, 'accounts.google.com', 'chrome')[1]['target'], 'direct')
+        self.assertEqual(routes.lookup(items, 'www.google.com', 'chrome')[1]['target'], 'vpn')
+        self.assertEqual(routes.lookup(items, 'ssl.gstatic.com', 'chrome')[1]['target'], 'block')
+        self.assertEqual(items[1]['items'][:2], app['items'])
+        self.assertEqual(len(app['items']), 2)
+
+    def test_group_before_exception_and_whole_app_safeguards(self):
+        app = routes.item('process', 'brave', 'mixed')
+        app['items'] = [routes.named_group('Earlier', 'vpn'), routes.item('domain', 'mail.google.com', 'direct')]
+        self.policy['items'] = [app]
+        items, _, _, rows = self.draft(routes.GOOGLE_PRESET, 'brave', group=0)
+        self.assertFalse(next(r for r in rows if r['value'] == 'google.com')['add'])
+        self.assertEqual(routes.lookup(items, 'mail.google.com', 'brave')[1]['target'], 'direct')
+        app['target'] = 'vpn'
+        with self.assertRaises(ValueError):
+            self.draft('YouTube', 'brave')
+        self.policy['strict'] = True
+        with self.assertRaises(ValueError):
+            self.draft('YouTube', 'chrome', 'direct')
+
+    def test_global_youtube_and_existing_google_service(self):
+        items, _, _, _ = self.draft('YouTube', None)
+        self.assertEqual(items[0]['kind'], 'any')
+        for host in ('youtube.com', 'youtu.be', 'i.ytimg.com', 'youtubei.googleapis.com', 'music.youtube.com'):
+            self.assertEqual(routes.lookup(items, host, 'other')[1]['target'], 'vpn')
+        self.assertIsNone(routes.preview(items, 'notyoutube.com', 'other'))
+        self.policy['items'] = self.draft(routes.GOOGLE_PRESET)[0]
+        draft, _, _, rows = self.draft('YouTube', target='direct')
+        self.assertFalse(next(r for r in rows if r['value'] == 'youtubei.googleapis.com')['add'])
+        self.assertEqual(routes.lookup(draft, 'youtubei.googleapis.com', 'chrome')[1]['target'], 'vpn')
+
+    def test_browser_path_prevents_shadowed_duplicate(self):
+        app = routes.item('process', '/opt/chrome', 'mixed')
+        self.policy['items'] = [app]
+        draft, _, _, _ = self.draft(routes.GEMINI_PRESET, server='west')
+        self.assertEqual(len(draft), 1)
+        self.assertEqual(routes.lookup(draft, 'gemini.google.com', '/opt/chrome')[1]['server'], 'west')
+        self.policy['items'] = draft
+        _, _, _, rows = self.draft(routes.GEMINI_EXTENDED)
+        self.assertEqual(next(row['server'] for row in rows if row['value'] == 'gemini.google.com'), 'west')
+        draft.append(routes.item('process', '/snap/chrome', 'mixed'))
+        with self.assertRaises(ValueError):
+            self.draft(routes.GEMINI_PRESET)
+        self.assertEqual(self.draft(routes.GEMINI_PRESET, '/snap/chrome')[1], 1)

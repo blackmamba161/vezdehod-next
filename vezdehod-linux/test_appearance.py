@@ -29,7 +29,8 @@ class AppearanceTests(unittest.TestCase):
                 if isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'tr':
                     if isinstance(call.args[0], ast.Constant):
                         self.assertIn(call.args[0].value, i18n.MESSAGES)
-        for key in (*routes.TARGETS.values(), *routes.KINDS.values(), *routes.FILTERS.values()):
+        for key in (*routes.TARGETS.values(), *routes.KINDS.values(), *routes.FILTERS.values(),
+                    routes.GEMINI_PRESET, routes.GEMINI_EXTENDED, routes.GOOGLE_PRESET):
             self.assertIn(key, i18n.MESSAGES)
         def fields(s):
             return [(name, fmt) for _, name, fmt, _ in Formatter().parse(s) if name is not None]

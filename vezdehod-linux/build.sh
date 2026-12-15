@@ -9,7 +9,7 @@ doc=$stage/usr/share/doc/vezdehod-next
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$lib/bin" "$doc"
 cat > "$stage/DEBIAN/control" <<'CONTROL'
 Package: vezdehod-next
-Version: 0.3.18~next15
+Version: 0.3.18~next16
 Section: net
 Priority: optional
 Architecture: amd64
@@ -53,4 +53,4 @@ install -Dm644 "$desktop" "$stage/usr/share/applications/$desktop"
 service=local.blackmamba.VezdehodNext.service
 install -Dm644 "packaging/$service" "$stage/usr/share/dbus-1/services/$service"
 chmod 755 "$stage"
-dpkg-deb --root-owner-group -Zzstd -z7 --build "$stage" '../vezdehod-next_0.3.18~next15_amd64.deb'
+dpkg-deb --root-owner-group -Zzstd -z7 --build "$stage" '../vezdehod-next_0.3.18~next16_amd64.deb'

@@ -95,6 +95,49 @@ class FilterActions(unittest.TestCase):
         self.w.close_request()
         self.w.destroy()
 
+    def test_browser_preset_preview_and_group_selection(self):
+        w = self.w
+        w.state['mode'] = 'tun'
+        w.subs = [dict(nodes=[dict(id='fr', name='Paris')])]
+        w.prefs['policy'].update(enabled=True, default='direct')
+        def editor():
+            dialog = w.rules.presets()
+            self.addCleanup(dialog.destroy)
+            rows = list(dialog.get_child())
+            return [rows[n].get_last_child() for n in (0, 2, 4, 5, 6, 7)], rows[-1].get_last_child(), rows[-2]
+        with patch.object(w, 'controls'):
+            (service, browser, group, name, action, server), submit, notice = editor()
+            service.set_selected(1)
+            browser.set_selected(2)
+            server.set_selected(1)
+            name.set_text('My AI')
+            self.assertEqual(w.rules.items, [])
+            self.assertTrue(submit.get_sensitive(), notice.get_text())
+            submit.emit('clicked')
+            rule, = w.rules.items
+            self.assertEqual(rule['value'], 'firefox')
+            self.assertEqual(rule['items'][0]['server'], 'fr')
+            self.assertEqual(routes.lookup(w.rules.items, 'accounts.google.com', 'firefox')[1]['server'], 'fr')
+            first = copy.deepcopy(rule)
+            (service, browser, group, name, action, server), submit, notice = editor()
+            browser.set_selected(2)
+            service.set_selected(1)
+            self.assertFalse(submit.get_sensitive())
+            service.set_selected(3)
+            group.set_selected(1)
+            self.assertFalse(action.get_sensitive() or server.get_sensitive())
+            self.assertEqual(server.get_selected(), 1)
+            self.assertTrue(submit.get_sensitive(), notice.get_text())
+            submit.emit('clicked')
+            self.assertEqual(len(w.rules.items[0]['items']), 1)
+            self.assertEqual(routes.lookup(w.rules.items, 'i.ytimg.com', 'firefox')[1]['server'], 'fr')
+            self.assertEqual(w.rules.items[0]['items'][0]['items'][:28], first['items'][0]['items'])
+            self.assertEqual(json.loads((profiles.HOME/'preferences.json').read_text())['policy'], w.rules.policy)
+            (service, browser, group, name, action, server), submit, notice = editor()
+            service.set_selected(2)
+            submit.get_prev_sibling().emit('clicked')
+            self.assertEqual(len(w.rules.items), 1)
+
     def test_journal_to_settings_and_back(self):
         menu = self.w.journal.destination_menu(self.row)
         box = Gtk.Window(child=menu)

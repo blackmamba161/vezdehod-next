@@ -463,39 +463,274 @@ class RulesView:
         (entry if entry.get_visible() else kind).grab_focus()
 
     def presets(self):
-        row = box()
-        service = dropdown([*routes.PRESETS, routes.CODEX_EDITOR, routes.GEMINI_PRESET])
-        service.set_hexpand(True)
-        target = dropdown(map(tr, routes.TARGETS.values()))
-        def commit():
-            name = service.get_selected_item().get_string()
-            route = list(routes.TARGETS)[target.get_selected()]
-            if name in (routes.GEMINI_PRESET, routes.CODEX_EDITOR):
-                add = routes.add_gemini if name == routes.GEMINI_PRESET else routes.add_editor_codex
-                try:
-                    group, count = add(self.policy, route)
-                except ValueError as exc:
-                    self.window.note.set_text(str(exc))
+        w = self.window
+        self.form.set_reveal_child(False)
+        dialog = Gtk.Window(title=tr('Наборы'), transient_for=w, modal=True, default_width=620,
+                            destroy_with_parent=True, resizable=False)
+        form = box(True, 10, 'manual-form')
+        dialog.set_child(form)
+        services = [*routes.BROWSER_PRESETS, *routes.PRESETS, routes.CODEX_EDITOR]
+        descriptions = {
+            routes.GEMINI_PRESET: tr('Gemini и AI Studio. Без общего правила для входа в Google и Поиска.'),
+            routes.GEMINI_EXTENDED: tr('Gemini, вход в Google и API. Общие адреса затрагивают и Поиск.'),
+            routes.GOOGLE_PRESET: tr('Поиск, Gmail, Диск, Карты и общие API. Для видео добавь YouTube отдельно.'),
+            'YouTube': tr('Видео, музыка, встраивание и API YouTube. Некоторые адреса общие с Google.'),
+        }
+        def field(text, widget):
+            line = box(spacing=10)
+            title = label(text, 'setting-detail')
+            title.set_size_request(142, -1)
+            title.set_xalign(0)
+            widget.set_hexpand(True)
+            line.append(title)
+            line.append(widget)
+            form.append(line)
+            return widget
+        service = field(tr('Набор'), dropdown([tr(s) for s in services]))
+        intro = label('', 'setting-detail')
+        intro.set_wrap(True)
+        intro.set_xalign(0)
+        intro.set_max_width_chars(66)
+        form.append(intro)
+        apps = {'chrome': 'Google Chrome', 'brave': 'Brave', 'firefox': 'Firefox', 'chromium': 'Chromium',
+                'msedge': 'Microsoft Edge', 'opera': 'Opera', 'vivaldi-bin': 'Vivaldi', 'yandex-browser': 'Yandex Browser'}
+        for rule in self.items:
+            if rule['kind'] == 'process':
+                apps.setdefault(rule['value'], rule['value'])
+        for exe, title in apps.items():
+            index = routes.preset_parent(self.items, exe)
+            if index is not None and index < len(self.items):
+                apps[exe] = f"№{index+1} · {title}"
+        apps[None] = tr(routes.ANY_APP)
+        apps[''] = tr('Другое приложение…')
+        browser = field(tr('Приложение'), dropdown([name[:44] for name in apps.values()]))
+        browser.set_enable_search(True)
+        custom = field(tr('Имя процесса'), Gtk.Entry(placeholder_text=tr('Имя или путь приложения')))
+        group = field(tr('Группа'), dropdown([]))
+        name = field(tr('Название группы'), Gtk.Entry(max_length=60))
+        action = field(tr('Маршрут'), dropdown(map(tr, routes.TARGETS.values())))
+        servers = {None: tr('Текущий сервер')}
+        for sub in w.subs:
+            servers.update((n['id'], n['name']) for n in sub['nodes'])
+        ids = list(servers)
+        server = field(tr('VPN-сервер'), dropdown([title[:44] for title in servers.values()]))
+        server.set_enable_search(True)
+        summary = label('', 'heading', True)
+        form.append(summary)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=180)
+        scroll.add_css_class('preset-preview')
+        form.append(scroll)
+        notice = label('', 'setting-detail')
+        notice.set_wrap(True)
+        notice.set_max_width_chars(68)
+        notice.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        notice.set_lines(3)
+        notice.set_ellipsize(Pango.EllipsizeMode.END)
+        notice.set_xalign(0)
+        form.append(notice)
+        footer = box()
+        footer.set_halign(Gtk.Align.END)
+        footer.append(button(tr('Отмена'), dialog.destroy))
+        submit = button(tr('Добавить'), lambda: update(commit=True), style='blue')
+        footer.append(submit)
+        form.append(footer)
+        groups = []
+        tun = w.state['mode'] == 'tun'
+        filters = {host: kind for host, _, kind in routes.active_filters(self.policy.get('protection', {}))} if tun else {}
+
+        def filtered(process, host):
+            if not tun:
+                return False
+            if w.manual.preview(process or '', host):
+                return True
+            suffix = host
+            while suffix:
+                if filters.get(suffix) == 'domain' or suffix == host and suffix in filters:
+                    return True
+                suffix = suffix.partition('.')[2]
+            return False
+
+        def show_rows(rows, process):
+            listing = box(True, 0)
+            added = sum(row['add'] for row in rows)
+            summary.set_text(tr('Будет добавлено: {} · Пропущено: {}', added, len(rows) - added))
+            detailed = [(r, filtered(process, r['value'])) for r in rows]
+            for row, blocked in sorted(detailed, key=lambda pair: (not pair[1], not pair[0]['note'], pair[0]['add'])):
+                line = box(spacing=8, style='preset-row')
+                line.append(Gtk.Image(icon_name='list-add-symbolic' if row['add'] else 'list-remove-symbolic', pixel_size=14))
+                host = row['value']
+                text = ('*.' if row['kind'] == 'suffix' else '') + host
+                address = label(text, 'heading', True)
+                address.set_tooltip_text(text + ' · ' + tr(routes.KINDS[row['kind']]))
+                caption = box(True, 2)
+                caption.set_valign(Gtk.Align.CENTER)
+                caption.append(address)
+                line.append(caption)
+                note = row['note']
+                if row['server']:
+                    note += ' · ' + servers.get(row['server'], tr('Сервер недоступен'))
+                if blocked:
+                    note = ' · '.join(filter(None, (tr('Блокировка фильтром'), note)))
+                if note:
+                    info = label(note, 'warning' if blocked or not row['add'] else 'muted', True)
+                    info.set_wrap(True)
+                    info.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                    info.set_lines(2)
+                    info.set_tooltip_text(note)
+                    caption.append(info)
+                listing.append(line)
+            scroll.set_child(listing)
+            scroll.get_vadjustment().set_value(0)
+
+        def application():
+            value = list(apps)[browser.get_selected()]
+            return custom.get_text().strip() if value == '' else value
+
+        def update(*_, commit=False):
+            if group.get_selected() >= len(groups):
+                return
+            preset = services[service.get_selected()]
+            scoped = preset in routes.BROWSER_PRESETS
+            process = application()
+            dest = groups[group.get_selected()]
+            target = list(routes.TARGETS)[action.get_selected()]
+            ident = ids[server.get_selected()] if scoped and target == 'vpn' else None
+            intro.set_text(descriptions.get(preset, tr('Новые условия добавятся в конец. Существующие не изменятся.')))
+            browser.get_parent().set_visible(scoped)
+            custom.get_parent().set_visible(scoped and list(apps)[browser.get_selected()] == '')
+            group.get_parent().set_visible(scoped and len(groups) > 1)
+            name.get_parent().set_visible(scoped and dest is None)
+            action.set_sensitive(not scoped or dest is None)
+            server.get_parent().set_visible(scoped and target == 'vpn' and tun)
+            server.set_sensitive(dest is None)
+            submit.set_sensitive(False)
+            summary.set_visible(False)
+            scroll.set_visible(False)
+            notice.set_text('')
+            notice.set_tooltip_text(None)
+            notice.remove_css_class('warning')
+            active = (w.active_prefs or {}).get('policy', {}) if w.session else {}
+            live = bool(w.session and w.session.router and active.get('enabled') and self.policy['enabled'])
+            submit.set_label(tr('Сохранить и применить') if live else tr('Добавить'))
+            try:
+                if w.busy or w.manual.pending:
+                    raise ValueError(tr('Дождись завершения текущей операции.'))
+                if live and (active['items'] != self.items or bool(active.get('strict')) != bool(self.policy.get('strict'))):
+                    raise ValueError(tr('Список правил изменился после подключения.'))
+                if not scoped:
+                    submit.set_sensitive(True)
+                    if commit:
+                        self.add_standard_preset(preset, target)
+                        dialog.destroy()
                     return
-                self.expanded.add(id(group['items']))
-                self.full.add(id(group['items']))
-            else:
-                apps, domains = routes.PRESETS[name]
-                result = []
-                known = {(r['kind'], r['value']) for row in self.items
-                         for _, r in (routes.leaves(row['items'], disabled=True) if row['kind'] == 'any' else [((), row)])}
-                for kind, values in [('process', apps), ('suffix', domains)]:
-                    for value in values.split():
-                        if (kind, value) not in known:
-                            result.append(routes.item(kind, value, route))
-                            known.add((kind, value))
-                count = len(result)
-                self.items.extend(routes.group_destinations(result))
-            self.save()
-            self.window.note.set_text(tr('Добавлено: {}. Существующие правила сохранены.', count))
-        for w in (service, target, button(tr('Добавить'), commit, style='blue'), self.cancel()):
-            row.append(w)
-        self.panel(row, label(tr('Новые условия добавятся в конец. Существующие не изменятся.'), 'muted', True))
+                if dest is not None:
+                    parent = self.items[routes.preset_parent(self.items, process)]
+                    if parent['items'][dest].get('server') not in ids:
+                        raise ValueError(tr('Сервер недоступен'))
+                if not tun and ident:
+                    raise ValueError(tr('Правила с отдельным сервером работают только в TUN.'))
+                policy = self.policy if tun else dict(self.policy, strict=False)
+                draft, index, pos, rows = routes.preset_draft(policy, preset, process, target, ident, name.get_text(), dest)
+                if not commit:
+                    show_rows(rows, process)
+                    summary.set_visible(True)
+                    scroll.set_visible(True)
+                if pos is None:
+                    notice.set_text(tr('Нет новых условий. Существующие маршруты не изменены.'))
+                    return
+                if ident and len({t for _, t in tunnel.conditions(draft) if t.startswith('server-')}) > 4:
+                    raise ValueError(tr('Одновременно в правилах можно использовать до четырёх отдельных серверов.'))
+                parent = draft[index]
+                if process is None:
+                    detail = tr('Общие условия проверяются после правил выше по списку.')
+                else:
+                    fallback = parent['default']
+                    if policy.get('strict') and fallback == 'direct':
+                        fallback = 'vpn'
+                    title = tr(routes.TARGETS[fallback])
+                    if fallback == 'vpn' and parent.get('default_server'):
+                        title = servers.get(parent['default_server'], tr('Сервер недоступен'))
+                    scope = '; '.join((parent['value'], *parent.get('aliases', [])))
+                    detail = scope + ' · ' + tr('Остальной трафик приложения: {}', title)
+                if not self.policy['enabled']:
+                    detail += '\n' + tr('Правила выключены. Набор будет сохранён.')
+                elif w.session and not live:
+                    detail += '\n' + tr('Сетевые изменения применятся при переподключении.')
+                notice.set_text(detail)
+                notice.set_tooltip_text(detail)
+                submit.set_sensitive(True)
+                if commit:
+                    self.items[:] = draft
+                    self.expanded.update((id(parent['items']), id(parent['items'][pos]['items'])))
+                    self.full.add(id(parent['items']))
+                    self.search.set_text('')
+                    self.save()
+                    dialog.destroy()
+            except ValueError as exc:
+                notice.add_css_class('warning')
+                notice.set_text(str(exc))
+
+        def select_group(*_):
+            if group.get_selected() >= len(groups):
+                return
+            dest = groups[group.get_selected()]
+            if dest is not None:
+                parent = self.items[routes.preset_parent(self.items, application())]
+                selected = parent['items'][dest]
+                action.set_selected(list(routes.TARGETS).index(selected['target']))
+                server.set_selected(ids.index(selected['server']) if selected.get('server') in ids and selected.get('server') else 0)
+            update()
+
+        def refresh_groups(*_):
+            groups.clear()
+            choices = {None: tr('Новая группа…')}
+            index = routes.preset_parent(self.items, application())
+            if index is not None and index < len(self.items):
+                for i, child in enumerate(self.items[index].get('items', [])):
+                    if child['kind'] == 'group' and child['on']:
+                        choices[i] = child['value'] + ' · ' + tr(routes.TARGETS[child['target']])
+            group.set_model(Gtk.StringList.new(list(choices.values())))
+            group.set_selected(0)
+            groups.extend(choices)
+            select_group()
+
+        def select_service(*_):
+            groups.clear()
+            name.set_text(tr(services[service.get_selected()]))
+            server.set_selected(0)
+            action.set_selected(0)
+            refresh_groups()
+
+        service.connect('notify::selected', select_service)
+        browser.connect('notify::selected', refresh_groups)
+        custom.connect('changed', refresh_groups)
+        group.connect('notify::selected', select_group)
+        name.connect('changed', update)
+        action.connect('notify::selected', update)
+        server.connect('notify::selected', update)
+        select_service()
+        dialog.present()
+        return dialog
+
+    def add_standard_preset(self, name, route):
+        if name == routes.CODEX_EDITOR:
+            group, count = routes.add_editor_codex(self.policy, route)
+            self.expanded.add(id(group['items']))
+            self.full.add(id(group['items']))
+        else:
+            apps, domains = routes.PRESETS[name]
+            result = []
+            known = {(r['kind'], r['value']) for row in self.items
+                     for _, r in (routes.leaves(row['items'], disabled=True) if row['kind'] == 'any' else [((), row)])}
+            for kind, values in [('process', apps), ('suffix', domains)]:
+                for value in values.split():
+                    if (kind, value) not in known:
+                        result.append(routes.item(kind, value, route))
+                        known.add((kind, value))
+            count = len(result)
+            self.items.extend(routes.group_destinations(result))
+        self.save()
+        self.window.note.set_text(tr('Добавлено: {}. Существующие правила сохранены.', count))
 
     def preview(self):
         row = box()
@@ -1693,7 +1928,7 @@ def settings_page(window):
     controls.append(label('', expand=True))
     controls.append(button(tr('Копировать отчёт без IP и ссылок'), copy_report, style='rule-link'))
     tools.append(controls)
-    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next15   ·   Xray 26.11.9   ·   sing-box 1.12.25',
+    pages['appearance'].append(label(tr('Вездеход Next') + ' 0.3.18~next16   ·   Xray 26.11.9   ·   sing-box 1.12.25',
                                      'versions', True))
     def align_values(container, group):
         for child in container:
