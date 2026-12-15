@@ -39,6 +39,21 @@ class Network(unittest.TestCase):
             self.assertTrue(error)
             self.assertTrue(stats['system_dns'])
 
+    def test_provider_bounds_unacknowledged_data_not_idle_connections(self):
+        node = {'config': {'outbounds': [
+            {'tag': 'vpn', 'protocol': 'vless'},
+            {'tag': 'explicit', 'protocol': 'trojan', 'streamSettings': {'sockopt': {'tcpUserTimeout': 45000}}},
+            {'tag': 'chained', 'protocol': 'vless', 'streamSettings': {'sockopt': {'dialerProxy': 'vpn'}}},
+            {'tag': 'direct', 'protocol': 'freedom'}]}}
+        before = copy.deepcopy(node)
+        profile = engine.provider_runtime(node, {}, 'uplink', 20220, 'pw', 20221, 'uuid')
+        opts = [out['streamSettings']['sockopt'] for out in profile['outbounds']]
+        self.assertEqual(opts[0], {'interface': 'uplink', 'tcpUserTimeout': 20000})
+        self.assertEqual(opts[1]['tcpUserTimeout'], 45000)
+        self.assertEqual(opts[2], {'dialerProxy': 'vpn'})
+        self.assertEqual(opts[3], {'interface': 'uplink'})
+        self.assertEqual(node, before)
+
     def test_provider_relay_never_hits_subscription_direct_rules(self):
         node = {'config': {'outbounds': [{'tag': 'vpn', 'protocol': 'vless'},
                                          {'tag': 'direct', 'protocol': 'freedom'}],

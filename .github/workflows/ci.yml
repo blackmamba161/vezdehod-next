@@ -71,7 +71,7 @@ jobs:
           cmp vezdehod-linux/core/nextbox/nextlog/traffic.go "$dest/usr/share/doc/vezdehod-next/core/nextbox/nextlog/traffic.go"
           cmp vezdehod-linux/core/nextbox/nextlog/manual.go "$dest/usr/share/doc/vezdehod-next/core/nextbox/nextlog/manual.go"
           cmp vezdehod-linux/core/nextbox/traffic.patch "$dest/usr/share/doc/vezdehod-next/core/nextbox/traffic.patch"
-          for file in policy.patch policy.go nextlog/policy.go; do
+          for file in owner.patch policy.patch policy.go nextlog/policy.go; do
             cmp "vezdehod-linux/core/nextbox/$file" "$dest/usr/share/doc/vezdehod-next/core/nextbox/$file"
           done
           test -x "$lib/tun-helper"

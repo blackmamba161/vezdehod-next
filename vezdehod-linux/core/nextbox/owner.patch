@@ -1,0 +1,230 @@
+--- a/common/process/searcher_linux_shared.go
++++ b/common/process/searcher_linux_shared.go
+@@ -12 +12 @@
+-	"path"
++	"slices"
+@@ -14,0 +15 @@
++	"sync"
+@@ -59,0 +61,12 @@
++	// TCP permits sharing a local port across different peers. Ask for the
++	// exact tuple rather than trusting the first entry in a port dump.
++	if protocol == syscall.IPPROTO_TCP && destination.IsValid() && destination.Port() != 0 {
++		nativeEndian.PutUint16(req[6:8], syscall.NLM_F_REQUEST)
++		binary.BigEndian.PutUint16(req[26:28], destination.Port())
++		if family == syscall.AF_INET6 {
++			dst := destination.Addr().As16()
++			copy(req[44:60], dst[:])
++		} else {
++			copy(req[44:60], destination.Addr().Unmap().AsSlice())
++		}
++	}
+@@ -153,0 +167,7 @@
++// A hint only changes the search order. Revalidate UID, live socket inode
++// and executable for every flow, even after a PID or FD has been reused.
++var recentOwners struct {
++	sync.Mutex
++	ids [8]string
++}
++
+@@ -155,6 +175,3 @@
+-	files, err := os.ReadDir(pathProc)
+-	if err != nil {
+-		return "", 0, err
+-	}
+-
+-	buffer := make([]byte, syscall.PathMax)
++	if inode == 0 {
++		return "", 0, os.ErrNotExist
++	}
+@@ -162,7 +179,9 @@
+-
+-	for _, f := range files {
+-		if !f.IsDir() || !isPid(f.Name()) {
+-			continue
+-		}
+-
+-		info, err := f.Info()
++	var buffer [32]byte
++	probe := func(id string) (string, uint32) {
++		processPath := pathProc + "/" + id
++		var info syscall.Stat_t
++		if err := syscall.Stat(processPath, &info); err != nil || info.Uid != uid {
++			return "", 0
++		}
++		dir := processPath + "/fd/"
++		f, err := os.Open(dir)
+@@ -170,10 +189,4 @@
+-			continue
+-		}
+-		if info.Sys().(*syscall.Stat_t).Uid != uid {
+-			continue
+-		}
+-
+-		processPath := path.Join(pathProc, f.Name())
+-		fdPath := path.Join(processPath, "fd")
+-
+-		fds, err := os.ReadDir(fdPath)
++			return "", 0
++		}
++		fds, err := f.Readdirnames(-1)
++		f.Close()
+@@ -181,3 +194,2 @@
+-			continue
+-		}
+-
++			return "", 0
++		}
+@@ -185 +197,5 @@
+-			n, err := syscall.Readlink(path.Join(fdPath, fd.Name()), buffer)
++			n, err := syscall.Readlink(dir+fd, buffer[:])
++			if err != nil || !bytes.Equal(buffer[:n], socket) {
++				continue
++			}
++			exe, err := os.Readlink(processPath + "/exe")
+@@ -189,5 +205,6 @@
+-
+-			if bytes.Equal(buffer[:n], socket) {
+-				exe, err := os.Readlink(path.Join(processPath, "exe"))
+-				pid, _ := strconv.ParseUint(f.Name(), 10, 32)
+-				return exe, uint32(pid), err
++			pid, _ := strconv.ParseUint(id, 10, 32)
++			recentOwners.Lock()
++			ids := recentOwners.ids[:]
++			pos := slices.Index(ids, id)
++			if pos < 0 {
++				pos = len(ids) - 1
+@@ -195,3 +212,30 @@
+-		}
+-	}
+-
++			copy(ids[1:], ids[:pos])
++			ids[0] = id
++			recentOwners.Unlock()
++			return exe, uint32(pid)
++		}
++		return "", 0
++	}
++	recentOwners.Lock()
++	hints := recentOwners.ids
++	recentOwners.Unlock()
++	for _, id := range hints {
++		if id == "" {
++			break
++		}
++		if exe, pid := probe(id); pid != 0 {
++			return exe, pid, nil
++		}
++	}
++	files, err := os.ReadDir(pathProc)
++	if err != nil {
++		return "", 0, err
++	}
++	for _, f := range files {
++		if !f.IsDir() || !isPid(f.Name()) || slices.Contains(hints[:], f.Name()) {
++			continue
++		}
++		if exe, pid := probe(f.Name()); pid != 0 {
++			return exe, pid, nil
++		}
++	}
+--- /dev/null
++++ b/common/process/owner_linux_test.go
+@@ -0,0 +1,98 @@
++package process
++
++import (
++	"net"
++	"net/netip"
++	"os"
++	"syscall"
++	"testing"
++)
++
++func freshSocket(t testing.TB) (int, uint32) {
++	t.Helper()
++	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var st syscall.Stat_t
++	if err = syscall.Fstat(fd, &st); err != nil {
++		t.Fatal(err)
++	}
++	return fd, uint32(st.Ino)
++}
++
++func TestVerifiedSocketOwner(t *testing.T) {
++	uid := uint32(os.Getuid())
++	exe, err := os.Executable()
++	if err != nil {
++		t.Fatal(err)
++	}
++	for i := 0; i < 3; i++ {
++		fd, ino := freshSocket(t)
++		path, pid, err := resolveProcessNameByProcSearch(ino, uid)
++		if err != nil || pid != uint32(os.Getpid()) || path != exe {
++			t.Fatalf("owner: pid=%d err=%v", pid, err)
++		}
++		if _, pid, err = resolveProcessNameByProcSearch(ino, uid+1); err == nil || pid != 0 {
++			t.Fatal("wrong UID matched")
++		}
++		syscall.Close(fd)
++		if _, pid, err = resolveProcessNameByProcSearch(ino, uid); err == nil || pid != 0 {
++			t.Fatal("closed socket matched")
++		}
++	}
++}
++
++func BenchmarkOwnerNewSocket(b *testing.B) {
++	uid := uint32(os.Getuid())
++	b.ReportAllocs()
++	for i := 0; i < b.N; i++ {
++		fd, ino := freshSocket(b)
++		_, pid, err := resolveProcessNameByProcSearch(ino, uid)
++		syscall.Close(fd)
++		if err != nil || pid != uint32(os.Getpid()) {
++			b.Fatalf("owner: pid=%d err=%v", pid, err)
++		}
++	}
++}
++
++func TestTCPSharedLocalPort(t *testing.T) {
++	var source netip.AddrPort
++	expected := make(map[netip.AddrPort]uint32)
++	for i := 0; i < 2; i++ {
++		listener, err := net.Listen("tcp4", "127.0.0.1:0")
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer listener.Close()
++		dest := listener.Addr().(*net.TCPAddr).AddrPort()
++		fd, _ := freshSocket(t)
++		defer syscall.Close(fd)
++		if err = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
++			t.Fatal(err)
++		}
++		local := &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: int(source.Port())}
++		if err = syscall.Bind(fd, local); err != nil {
++			t.Fatal(err)
++		}
++		if err = syscall.Connect(fd, &syscall.SockaddrInet4{Addr: dest.Addr().As4(), Port: int(dest.Port())}); err != nil {
++			t.Fatal(err)
++		}
++		own, err := syscall.Getsockname(fd)
++		if err != nil {
++			t.Fatal(err)
++		}
++		source = netip.AddrPortFrom(dest.Addr(), uint16(own.(*syscall.SockaddrInet4).Port))
++		var st syscall.Stat_t
++		if err = syscall.Fstat(fd, &st); err != nil {
++			t.Fatal(err)
++		}
++		expected[dest] = uint32(st.Ino)
++	}
++	for dest, want := range expected {
++		actual, _, err := resolveSocketByNetlink("tcp", source, dest)
++		if err != nil || actual != want {
++			t.Fatalf("shared port: got inode %d, want %d: %v", actual, want, err)
++		}
++	}
++}

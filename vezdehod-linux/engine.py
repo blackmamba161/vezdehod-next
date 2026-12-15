@@ -104,6 +104,9 @@ def bind_outbounds(profile, interface):
         opts = out.setdefault('streamSettings', {}).setdefault('sockopt', {})
         if not opts.get('dialerProxy'):
             opts['interface'] = interface
+            if out['protocol'] in PROTOCOLS:
+                # Bound unacknowledged TCP data, not idle application sessions.
+                opts.setdefault('tcpUserTimeout', 20_000)
 
 
 def exit_ip(port, password):

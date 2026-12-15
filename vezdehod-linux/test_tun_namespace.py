@@ -436,6 +436,49 @@ def process_block(router):
     print('PID block: rejected stale identity, stopped live and new TCP/UDP, same-name sibling unaffected, unblock restored traffic')
 
 
+def stalled_provider(session, port):
+    # Only the synthetic provider in this private namespace. Keep a second
+    # connection idle longer than the timeout to detect accidental idle limits.
+    if os.environ.get('HOST_NET_NS', ns('net')) == ns('net'):
+        raise RuntimeError('Refusing to simulate loss on the host network')
+    def source_ports():
+        rows = subprocess.check_output(['ss', '-Htnp', 'state', 'established', 'dport', '=', str(port)], text=True)
+        return {int(line.split()[2].rsplit(':', 1)[1]) for line in rows.splitlines()
+                if 'pid=%d,' % session.proc.pid in line}
+    def stream(sock):
+        sock.sendall(b'stream')
+        assert sock.recv(128) == b'vpn:stream'
+    with socket.create_connection((HOST, PORT), timeout=3) as healthy, socket.create_connection((HOST, PORT), timeout=3) as bad:
+        stream(healthy)
+        previous = source_ports()
+        stream(bad)
+        source, = source_ports() - previous
+        table = 'next_test_loss'
+        rules = f'''add table ip {table}
+add chain ip {table} output {{ type filter hook output priority 0; }}
+add rule ip {table} output oifname "lo" tcp sport {source} tcp dport {port} drop
+'''
+        subprocess.run(['nft', '-f', '-'], input=rules, text=True, timeout=4, check=True)
+        try:
+            start = time.monotonic()
+            bad.settimeout(26)
+            bad.sendall(b'x' * 2000)
+            try:
+                assert not bad.recv(128), 'Loss simulation did not intercept the selected connection'
+            except ConnectionResetError:
+                pass
+            except TimeoutError:
+                raise AssertionError('Unacknowledged provider data still blocked the app after 26 s') from None
+            elapsed = time.monotonic() - start
+            assert 17 < elapsed < 26, elapsed
+            healthy.sendall(b'intact')
+            assert healthy.recv(128) == b'intact'
+            assert session.proc.poll() is None and session.router.proc.poll() is None
+            print(f'Provider loss: stalled stream released in {elapsed:.1f} s, idle sibling and both cores survived')
+        finally:
+            subprocess.run(['nft', 'delete', 'table', 'ip', table], check=True, timeout=4)
+
+
 def scenarios(port, udp):
     node = {'id': 'vpn', 'config': {'outbounds': [{'tag': 'vpn', 'protocol': 'socks', 'settings': {
         'servers': [{'address': '127.0.0.1', 'port': port}]}}]}}
@@ -524,6 +567,7 @@ def scenarios(port, udp):
             echo()
             direct()
             print('Switch: kept TUN and cleared DNS while diagnostic channel was occupied')
+            stalled_provider(session, port)
         finally:
             session.stop()
         print('Protected-only: live direct route, VPN transport recovery and VPN DNS failover')
@@ -721,4 +765,4 @@ if __name__ == '__main__':
         os.chdir(Path(__file__).resolve().parent)
         env = dict(os.environ, HOST_NET_NS=ns('net'), HOST_MNT_NS=ns('mnt'))
         subprocess.run(['unshare', '-Urnm', 'sh', '-ec', 'mount -t sysfs sysfs /sys; exec "$@"', 'sh',
-                        sys.executable, __file__, 'isolated'], check=True, timeout=90, env=env)
+                        sys.executable, __file__, 'isolated'], check=True, timeout=125, env=env)
